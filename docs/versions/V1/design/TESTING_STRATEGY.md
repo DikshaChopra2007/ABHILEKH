@@ -1,6 +1,6 @@
 # ABHILEKH V1 — Testing Strategy
 
-**Status:** PROPOSED — awaiting approval.
+**Status:** REVISED 2026-12-03 after approval of Q-01–Q-06 — awaiting approval of the revised design.
 **Tools:** Jest and Supertest (approved). No additional test frameworks are introduced for the backend. Playwright (PRD §7) belongs to the frontend phases and is outside this document's backend scope.
 **Priority order:** negative authorization tests come first, then data-integrity tests (versioning, transactions, storage consistency), then the functional happy paths.
 
@@ -12,9 +12,9 @@
 |---|---|---|---|
 | **Unit** | Pure logic: permission matrix, policies, state machine, eligibility rules, file signature and structure detectors, filename sanitizer, metadata sanitizer, reference formatter, error mapper, config schema | None (mocks for ports) | Every commit |
 | **Database** | Constraints, triggers, grants, partial indexes, deferred FK, migrations from zero, drift | Real PostgreSQL (`abhilekh_test`) | Every commit |
-| **Integration** | Services + Prisma + MinIO (test buckets) + stubbed JWKS + stubbed Keycloak Admin (local HTTP stub) + optional ClamAV | Compose `test` profile | Every commit (ClamAV tests in nightly runs) |
+| **Integration** | Services + Prisma + the S3-compatible object store (test buckets; development image per DOCUMENT_STORAGE_DESIGN §13) + stubbed JWKS + stubbed Keycloak Admin (local HTTP stub) + optional ClamAV | Compose `test` profile | Every commit (ClamAV tests in nightly runs) |
 | **API** | Full Nest app over HTTP with Supertest. Every endpoint: success, validation, authorization (negative), error format | Same as integration | Every commit |
-| **End-to-end (backend)** | Workflows A–F against **real Keycloak** (test realm), PostgreSQL, MinIO | Full compose | Nightly + before release |
+| **End-to-end (backend)** | Workflows A–F against **real Keycloak** (test realm), PostgreSQL, the object store | Full compose | Nightly + before release |
 | **Failure / recovery** | Fault injection (storage, DB, IdP, scanner), restore drill | Full compose | Nightly + before release |
 | **Security** | Token attacks, IDOR sweep, upload attacks, dependency and secret scans, ZAP baseline | Mixed | CI + before release |
 
@@ -71,7 +71,7 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 | PO1-member | POLICE_OFFICER @D1, CONTRIBUTOR on C1 |
 | FE-x | FORENSIC_EXPERT @D2, CONTRIBUTOR on C1 (cross-department) |
 | PR-x | PROSECUTOR @D2, REVIEWER on C1 |
-| CA-x | COURT_AUTHORITY @D2, RESTRICTED_VIEWER on C1 with a grant on document Doc-A only (if Q-03 is accepted) |
+| CA-x | COURT_AUTHORITY @D2, RESTRICTED_VIEWER on C1 with an unexpired grant on document Doc-A only (Q-03, approved) |
 | IO2 | INVESTIGATING_OFFICER @D2, lead of C2 |
 | DEACT | deactivated ex-member of C1 |
 | REMOVED | removed member of C1 |
@@ -102,7 +102,10 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 | T-AUTHZ-19 | Upload to CLOSED or archived case; version on archived document | 409 `CASE_READ_ONLY` / `DOCUMENT_ARCHIVED` | Q-04 |
 | T-AUTHZ-20 | Route-coverage test: every route has `@Public` or `@RequirePermission`; the public set equals {health live, health ready} | pass | RBAC-007 |
 | T-AUTHZ-21 | Non-auditor calls `/audit-events` | 403 | AUD-008 |
-| T-AUTHZ-22 | Eligibility: IO2 (D2) assigned as INVESTIGATOR on C1; FE-x as CONTRIBUTOR (allowed per Q-02 proposal) | 422 / 201 | Q-02, CASE-010 |
+| T-AUTHZ-22 | Eligibility: IO2 (D2) assigned as INVESTIGATOR on C1 → 422; FE-x as CONTRIBUTOR, PR-x as REVIEWER, CA-x as RESTRICTED_VIEWER → 201; FE-x as REVIEWER, PR-x as CONTRIBUTOR, CA-x as CONTRIBUTOR → 422 | as stated | Q-02 (approved pairings), CASE-010 |
+| T-AUTHZ-24 | Cross-department member whose department role is revoked after assignment → next request to the case → 404 (pairing re-validated on every access) | 404 | Q-02 |
+| T-AUTHZ-25 | CA-x lists C1 documents, searches by a title only Doc-B has, and reads `CaseDto.documentCount` → only granted, unexpired documents appear and are counted; Doc-B metadata never appears | as stated | Q-03 |
+| T-AUTHZ-26 | DA1 (not a member) previews or downloads a C1 document → 403; reads C1 metadata → 200 | as stated | Q-01 |
 | T-AUTHZ-23 | Enumeration: random UUIDs for case, document and version → 404 identical to the forbidden case (same body shape and timing class) | pass | DOC-014 |
 
 ## 6. Authentication tests
@@ -141,7 +144,8 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 
 | ID | Scenario | Req |
 |---|---|---|
-| T-CASE-01 | IO1 creates a case in D1 → 201, status NEW, reference format, creator is lead, history and audit present | CASE-001…005 |
+| T-CASE-01 | IO1 creates a case in D1 → 201, status NEW, reference format, creator is automatically `LEAD_INVESTIGATOR` (only membership row), history and audit present | CASE-001…005, Q-01 |
+| T-CASE-01b | Body contains `leadUserId` (any value) → 400 forbidden property; no case created | Q-01 |
 | T-CASE-02 | PO, FE, PR, CA, SA, AUD cannot create cases; IO1 cannot create in D2 | CASE-001 |
 | T-CASE-03 | Validation: missing title, overlong fields, inactive category | CASE-003 |
 | T-CASE-04 | Fault injection after the lead insert → full rollback (no case, counter unchanged, no audit SUCCESS) | CASE-017 |
@@ -153,6 +157,8 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 | T-CASE-10 | Search, filter, sort, paginate: each filter, invalid sort → 400, limit > 100 → 400 | CASE-013, API-005 |
 | T-CASE-11 | Archive (only CLOSED), reopen (DA only, reason required) | CASE-015 |
 | T-CASE-12 | After archiving: documents and objects unchanged and still downloadable by members | CASE-016 |
+| T-CASE-13 | On a CLOSED case and on an archived case: add member, change role, create grant, upload, edit metadata → 409 `CASE_READ_ONLY`; remove member → 204 and revoke grant → 200, both audited; members still view and download | Q-04, Q-32 |
+| T-CASE-14 | Reopen by DA of another department → 403/404; by DA1 without reason → 422 `REASON_REQUIRED`; with reason → status UNDER_INVESTIGATION, `case.reopen` audit with reason | Q-04 |
 
 ### 7.3 Documents, files and versions
 
@@ -169,9 +175,25 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 | T-DOC-09 | Stale `expectedCurrentVersionNumber` → 409; two concurrent version uploads → one 201, one 409; numbers never duplicated | DOC-017 |
 | T-DOC-10 | Duplicate upload of the same bytes in the same case → 201 with `duplicateWarnings` | DOC-019 |
 | T-DOC-11 | `DELETE /documents/{id}` → 405 + `document.delete_attempt` audit | PRD §2.3 |
-| T-DOC-12 | With the app's MinIO credentials: DeleteObject, PutObjectRetention with bypass, ListBucket on evidence → AccessDenied | DOC-016, NFR-SEC-005 |
+| T-DOC-12 | With the app's object-store credentials: DeleteObject, PutObjectRetention with bypass, ListBucket on evidence → AccessDenied | DOC-016, NFR-SEC-005 |
 | T-DOC-13 | 200 MiB streamed upload (limit raised in test): backend RSS growth stays below a bound (e.g. < 64 MiB) | NFR-PERF-003 |
 | T-DOC-14 | With `SCAN_MODE=required`: EICAR → 422 and nothing in evidence; scanner down → 503 | DOC-020 |
+
+### 7.3a Court document grants (Q-03, approved)
+
+| ID | Scenario | Req |
+|---|---|---|
+| T-GRANT-01 | LEAD creates a grant without `expiresAt` → 400 `EXPIRY_REQUIRED`; with `expiresAt` < now + 1 h or > now + `GRANT_MAX_DAYS` → 422 `EXPIRY_OUT_OF_RANGE`; without reason → 422 | Q-03, Q-31 |
+| T-GRANT-02 | Valid grant → 201; `document.grant_create` audit records grantee, document, expiry and reason; CA-x can preview and download Doc-A only | Q-03 |
+| T-GRANT-03 | Grant to a user who is not an active `RESTRICTED_VIEWER` member of the case → 422 `GRANTEE_NOT_RESTRICTED_VIEWER`; duplicate open grant → 409 `GRANT_ALREADY_ACTIVE`; grant on an archived document → 409 `DOCUMENT_ARCHIVED` | Q-03 |
+| T-GRANT-04 | CONTRIBUTOR, REVIEWER, RESTRICTED_VIEWER, DA (non-member) attempt create or revoke → 403 (or 404 where the case is invisible); INVESTIGATOR creates → 403 | Q-03, Q-30 |
+| T-GRANT-05 | LEAD revokes → 200 + `document.grant_revoke`; INVESTIGATOR revokes → 200; second revoke → 409 `GRANT_ALREADY_REVOKED`; revoke of an expired grant → 409 `GRANT_ALREADY_EXPIRED`; CA-x then gets 404 and a DENIED `GRANT_REVOKED` audit | Q-03, Q-30 |
+| T-GRANT-06 | Clock moved past `expires_at` (sweep not yet run) → CA-x gets 404 and DENIED `GRANT_EXPIRED` audit | Q-03, AD-16 |
+| T-GRANT-07 | Sweep run twice and concurrently from two app instances → exactly one `document.grant_expired` (actor SYSTEM) per expired grant; `expiry_recorded_at` set once | AD-16 |
+| T-GRANT-08 | Re-grant after expiry before the sweep ran → the create transaction records the old expiry first, then inserts → 201; both events in audit order | Q-03 |
+| T-GRANT-09 | Remove CA-x from the case → all CA-x grants in that case revoked with `MEMBER_REMOVED`, one audit per grant | Q-03 |
+| T-GRANT-10 | Route-coverage test confirms no route can change `expiresAt` (no PATCH/PUT on grants); DB: app role cannot UPDATE `expires_at`, `document_id`, `grantee_user_id` (column grants) | Q-03, I-14 |
+| T-GRANT-11 | Grant covers all versions of the document, including versions uploaded after the grant (scope per Q-35 proposal) | Q-35 |
 
 ### 7.4 Audit
 
@@ -183,7 +205,7 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 | T-AUD-04 | Denials (403/404) audited with reason codes; 401 floods are aggregated (100 bad tokens from one IP → 1–2 rows) | AUD-006 |
 | T-AUD-05 | Covered by T-DB-02/03, plus: there are no mutating audit endpoints (route-table check) | AUD-007 |
 | T-AUD-06 | `/audit-events` filters and cursor pagination; `audit.query` audited | AUD-008 |
-| T-AUD-07 | Log and audit capture scan: after a full test run, search the captured application logs and the `audit_events` table for the test tokens, client secrets, MinIO keys and a canary string embedded in an uploaded document → zero matches | AUD-009 |
+| T-AUD-07 | Log and audit capture scan: after a full test run, search the captured application logs and the `audit_events` table for the test tokens, client secrets, object-store keys and a canary string embedded in an uploaded document → zero matches | AUD-009 |
 
 ### 7.5 API conventions
 
@@ -194,6 +216,25 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 | T-API-03 | Every error status returns `application/problem+json` with `code` and `requestId` | API-003 |
 | T-API-04 | Forced internal error (Prisma, S3) → 500/503 body has no stack, SQL, bucket name or hostname | API-007 |
 | T-API-05 | Every list endpoint rejects `limit` > max and has a default | API-005, NFR-PERF-002 |
+
+### 7.6 Object-store conformance suite (DOCUMENT_STORAGE_DESIGN §13)
+
+Runs against any candidate provider during the Q-06 evaluation spike, then permanently in CI against the selected provider. Uses the backend's real S3 client configuration and the identities of DOCUMENT_STORAGE_DESIGN §6. A failure of any test maps to a must-have criterion and disqualifies a candidate.
+
+| ID | Scenario | Criterion |
+|---|---|---|
+| T-STORE-01 | PutObject, GetObject, HeadObject, ListObjectsV2 on staging via AWS SDK v3 with the configured endpoint and path style | M1 |
+| T-STORE-02 | Multipart upload of 200 MiB in parts; abort; list parts | M1 |
+| T-STORE-03 | Server-side CopyObject staging → evidence returns a `VersionId`; GetObject with that `VersionId` and with a byte range returns the right bytes | M1, M2 |
+| T-STORE-04 | Overwrite the same evidence key → a new version ID; the old version is still readable by ID and byte-identical | M2 |
+| T-STORE-05 | Evidence bucket created with Object Lock; bucket default retention GOVERNANCE applied to new versions without per-request headers | M3 |
+| T-STORE-06 | Ops identity without bypass: DeleteObject on a locked version → AccessDenied; with `s3:BypassGovernanceRetention` and the bypass header → allowed | M3 |
+| T-STORE-07 | App identity on evidence: DeleteObject, DeleteObject with bypass header, PutObjectRetention, ListObjects → AccessDenied; PutObject/CopyObject/GetObject → allowed | M4 |
+| T-STORE-08 | App identity on staging: put, get, delete allowed; no access to any other bucket | M4 |
+| T-STORE-09 | Staging lifecycle: expiration of objects and abort of incomplete multipart uploads configured and reported by GetBucketLifecycleConfiguration (expiry effect verified with a shortened rule where the provider supports it) | M5 |
+| T-STORE-10 | Replication or backup to a second target preserves all versions and version-to-content mapping | M9 |
+| T-STORE-11 | `x-amz-checksum-sha256` on PutObject: wrong checksum rejected; correct checksum accepted (scored, not disqualifying) | S1 |
+| T-STORE-12 | Container restart: all objects, versions and retention settings survive; health endpoint reports ready | M8, S5 |
 
 ## 8. Security tests
 
@@ -219,7 +260,7 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 | T-FAIL-04 | DB commit fails after copy | 503; no rows; orphan logged; reconciliation reports exactly that object | DOC-018, NFR-REL-002 |
 | T-FAIL-05 | Client disconnects mid-upload | Multipart aborted; no rows | NFR-REL-002 |
 | T-FAIL-06 | DB down | Readiness fails; API 503; no storage writes | NFR-REL-003 |
-| T-FAIL-07 | MinIO down | Uploads and downloads 503 before any byte; metadata endpoints OK | NFR-REL-003 |
+| T-FAIL-07 | Object store down | Uploads and downloads 503 before any byte; metadata endpoints OK | NFR-REL-003 |
 | T-FAIL-08 | Keycloak Admin down during provision and deactivate | PENDING + retry works; deactivation effective in the DB with `idpSyncPending` | NFR-REL-003, AUTH-007 |
 | T-FAIL-09 | Backup → wipe → restore drill: DB restored, evidence restored, reconciliation reports 0 missing, sample hashes match | NFR-REL-004 |
 | T-FAIL-10 | Transaction retry: forced serialization failure retried once then succeeds; not retried for other errors | NFR-REL-001 |

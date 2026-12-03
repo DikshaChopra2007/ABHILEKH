@@ -1,6 +1,6 @@
 # ABHILEKH V1 — Backend Design (NestJS)
 
-**Status:** PROPOSED — awaiting approval. No code is created until approval.
+**Status:** REVISED 2026-12-03 after approval of Q-01–Q-06 (Q-06 provider selection still open) — awaiting approval of the revised design. No code is created until approval.
 **Runtime:** Node.js 24 LTS · NestJS 11 · TypeScript (strict) · Prisma ORM (major version confirmed in spike Q-28) · Express platform.
 Versions are pinned exactly in `package.json` / lockfile at Phase 4. The exact patch versions are verified then, not assumed here.
 
@@ -20,7 +20,7 @@ Versions are pinned exactly in `package.json` / lockfile at Phase 4. The exact p
 | `config` | Load and validate environment config at startup (fail fast). Typed accessors | `AppConfigService` | config service |
 | `common` | Problem Details errors, exception filter, pagination DTOs, sort parser, request-context (AsyncLocalStorage), ID validation pipes, filename sanitizer | `RequestContext`, `ProblemExceptionFilter` | utilities |
 | `database` | `PrismaService` (app role), `TransactionRunner` (`runInTransaction(fn, {isolation, timeout})`), Prisma error → domain error mapping | `PrismaService`, `TransactionRunner` | both |
-| `health` | `/health/live`, `/health/ready` (DB, MinIO, JWKS reachability; ClamAV if enabled) | `HealthController` | — |
+| `health` | `/health/live`, `/health/ready` (DB, object store, JWKS reachability; ClamAV if enabled) | `HealthController` | — |
 | `auth` | JWT validation (`JwtAuthGuard`), JWKS client, `ActorResolver`, `ActorGuard`, `/me`, `/auth/logout`, `auth_sessions` handling | guards, `ActorResolver` | guards, `@CurrentActor()` |
 | `authorization` | `PERMISSION_MATRIX`, `PermissionGuard`, `@RequirePermission`, `@Public`, `PolicyService` (`AdminPolicy`, `CasePolicy`, `DocumentPolicy`), `AuthorizedQueryBuilder`, eligibility evaluation | as listed | policies, decorators |
 | `audit` | `AuditService.record(tx, event)` (inside a transaction), `recordOutsideTransaction(event)`, metadata sanitizer, `AuditQueryService` + `AuditController` | `AuditService` | `AuditService` |
@@ -31,7 +31,7 @@ Versions are pinned exactly in `package.json` / lockfile at Phase 4. The exact p
 | `users` | Provisioning, profile management, activation and deactivation, role assignment and revocation | `UsersService`, `UserProvisioningService`, `RoleAssignmentService` | lookups |
 | `departments` | Department CRUD-lite, deactivation, memberships | `DepartmentsService`, `MembershipsService` | `DepartmentLookupService` |
 | `cases` | Case CRUD-lite, reference generation, status machine, archive and reopen, members and lead, case history, eligible-member search | `CasesService`, `CaseMembersService`, `CaseReferenceService`, `CaseHistoryService`, `CaseAccessService` | `CaseAccessService`, `CaseHistoryService.append(tx, …)` |
-| `documents` | Upload pipeline, file inspection, document metadata, versions, content streaming, access grants (Q-03), access history, duplicate detection | `DocumentUploadService`, `FileInspectionService`, `DocumentsService`, `DocumentVersionsService`, `DocumentContentService`, `DocumentGrantsService` | — |
+| `documents` | Upload pipeline, file inspection, document metadata, versions, content streaming, access grants (Q-03), access history, duplicate detection | `DocumentUploadService`, `FileInspectionService`, `DocumentsService`, `DocumentVersionsService`, `DocumentContentService`, `DocumentGrantsService`, `GrantExpirySweeper` (AD-16, `@nestjs/schedule` interval) | — |
 
 **Not created in V1:** notification, workflow, search-engine, queue, AI, integrity/blockchain modules.
 
@@ -83,7 +83,7 @@ backend/
 │       └── documents/                # upload/, inspection/, content/, versions/, grants/
 └── test/
     ├── unit/ (co-located *.spec.ts is also allowed)
-    ├── integration/                  # real Postgres + MinIO, mocked JWKS
+    ├── integration/                  # real Postgres + the selected S3-compatible object store, mocked JWKS
     ├── e2e/                          # Supertest against the full app
     └── support/                      # token factory (test JWKS), data factories, db reset (owner role)
 ```
@@ -151,7 +151,7 @@ Resource checks are done in services through `PolicyService` (§5). Decorators: 
 
 | Operation | Transaction scope | Locks / concurrency | Notes |
 |---|---|---|---|
-| Create case | counter upsert → insert case → insert lead `case_members` (+ creator as INVESTIGATOR if lead differs) → `case_events` → `audit_events` | Counter row lock (department, year) | CASE-017 |
+| Create case | counter upsert → insert case → insert creator as `LEAD_INVESTIGATOR` in `case_members` → `case_events` → `audit_events` | Counter row lock (department, year) | CASE-017. The creator is always the lead (Q-01); there is no nomination input |
 | Update case metadata | update with `row_version` → history → audit | Optimistic (`If-Match`) | 412 on stale |
 | Status change, archive, reopen | `SELECT … FOR UPDATE` on case → validate transition from **locked** state → update → history → audit | Pessimistic | Prevents two racing transitions |
 | Add, remove or change member | Lock case row (`FOR UPDATE`) → eligibility check → insert/close rows → history → audit | Pessimistic + partial unique indexes | P2002 → 409 |
@@ -163,8 +163,12 @@ Resource checks are done in services through `PolicyService` (§5). Decorators: 
 | End membership | Lock membership → end → revoke department roles in that department → clear primary department → audit | Pessimistic | |
 | Provision user | TX1 (pending + memberships + roles + audit) → Keycloak call → TX2 (subject + ACTIVE + audit) | — | Saga with idempotent retry (AUTHORIZATION_DESIGN §3) |
 | Deactivate user | TX (status + end sessions + audit) → Keycloak disable/logout (retry 3×, then log an error and expose a `idpSyncPending` flag) | Lock user row | DB is authoritative |
+| Create document grant (Q-03) | Lock case row (writability: case not CLOSED/archived, Q-32) → lock document `FOR UPDATE` → if an open grant for (document, user) has `expires_at <= now()`, set its `expiry_recorded_at` and write `document.grant_expired` (SYSTEM) first → validate grantee is an active `RESTRICTED_VIEWER` member and `expiresAt` within range → insert grant → history → audit `document.grant_create` | Pessimistic + partial unique index | P2002 → 409 `GRANT_ALREADY_ACTIVE` |
+| Revoke document grant | Lock grant row `FOR UPDATE` → reject if already revoked (409 `GRANT_ALREADY_REVOKED`) or expired (409 `GRANT_ALREADY_EXPIRED`) → set `revoked_at`, `revoked_by`, `revoke_reason` → audit `document.grant_revoke` | Pessimistic | Allowed on CLOSED/archived cases (access-reducing, Q-32) |
+| Grant expiry sweep (AD-16) | Per batch (≤ 100): `SELECT … WHERE revoked_at IS NULL AND expiry_recorded_at IS NULL AND expires_at <= now() FOR UPDATE SKIP LOCKED` → set `expiry_recorded_at = now()` → audit `document.grant_expired` (actor SYSTEM) per row | Row locks, `SKIP LOCKED` so multiple instances never double-record | Idempotent. Enforcement never depends on the sweep: access checks use `expires_at > now()` |
+| Remove case member | Lock case row → end `case_members` row → if role was `RESTRICTED_VIEWER`, revoke every open grant of that user in the case (`revoke_reason = 'MEMBER_REMOVED'`) → history → audit (`case.member_remove` + one `document.grant_revoke` per grant) | Pessimistic | Allowed on CLOSED/archived cases (Q-32) |
 
-Rules: **no network I/O (MinIO, Keycloak, ClamAV) inside a DB transaction.** Transactions stay short (timeout 5 s). Authorization is **re-checked inside** the final transaction for long-running operations such as uploads (time-of-check/time-of-use protection).
+Rules: **no network I/O (object store, Keycloak, ClamAV) inside a DB transaction.** Transactions stay short (timeout 5 s). Authorization is **re-checked inside** the final transaction for long-running operations such as uploads (time-of-check/time-of-use protection).
 
 ## 10. File upload and download handling (backend view)
 
@@ -188,7 +192,7 @@ Full lifecycle: DOCUMENT_STORAGE_DESIGN.
 ## 12. Configuration management
 
 - All configuration comes from environment variables, validated by a **zod** schema at startup. Startup fails with a list of missing or invalid keys and no values printed (NFR-MAINT-005, NFR-SEC-003).
-- Groups: `APP_*` (port, env, CORS origins, trusted proxy hops), `DATABASE_URL`, `OIDC_*` (issuer, audience, allowed azp, JWKS cache), `KEYCLOAK_ADMIN_*` (base URL, realm, client id, client secret), `S3_*` (endpoint, region, access key, secret key, staging bucket, evidence bucket, force path style), `UPLOAD_*` (max bytes, allowed types, concurrency), `SCAN_*` (mode `disabled|required`, clamd host/port, timeout), `THROTTLE_*`, `LOG_LEVEL`, `BUSINESS_TIMEZONE`.
+- Groups: `APP_*` (port, env, CORS origins, trusted proxy hops), `DATABASE_URL`, `OIDC_*` (issuer, audience, allowed azp, JWKS cache), `KEYCLOAK_ADMIN_*` (base URL, realm, client id, client secret), `S3_*` (endpoint, region, access key, secret key, staging bucket, evidence bucket, force path style), `UPLOAD_*` (max bytes, allowed types, concurrency), `SCAN_*` (mode `disabled|required`, clamd host/port, timeout), `THROTTLE_*`, `GRANT_MAX_DAYS` (default 90, Q-31), `GRANT_EXPIRY_SWEEP_SECONDS` (default 300, AD-16), `LOG_LEVEL`, `BUSINESS_TIMEZONE`. `S3_*` names are provider-neutral: they work with whichever S3-compatible provider Q-06 selects.
 - Secrets come from the environment only; in production from Docker secrets or the deployment's secret store (INFRASTRUCTURE_DESIGN §8). Nothing secret is tracked in git. `.env.example` holds placeholders only.
 
 ## 13. Logging
@@ -203,7 +207,7 @@ Full lifecycle: DOCUMENT_STORAGE_DESIGN.
 | Failure | Behaviour |
 |---|---|
 | DB unavailable | `/health/ready` fails. Requests → 503 `DEPENDENCY_UNAVAILABLE`. Nothing is written to storage before the DB authorization check succeeds |
-| MinIO unavailable | Uploads → 503 (staging object aborted). Downloads → 503 before the first byte. Metadata endpoints keep working |
+| Object store unavailable | Uploads → 503 (staging object aborted). Downloads → 503 before the first byte. Metadata endpoints keep working |
 | Keycloak JWKS unavailable | Cached keys keep working until the cache expires. After that → 503 for new `kid`s. Never fail open |
 | Keycloak Admin API unavailable | Provisioning stays `PENDING_PROVISIONING` (retry endpoint). Deactivation succeeds in the DB, and `idpSyncPending` is flagged |
 | ClamAV unavailable with `SCAN_MODE=required` | Upload → 503 `SCAN_UNAVAILABLE`. **Fail closed:** nothing unscanned becomes available |

@@ -1,6 +1,6 @@
 # ABHILEKH V1 — Requirements Traceability Matrix
 
-**Status:** PROPOSED — design-stage traceability. The "Acceptance result" column required by REQUIREMENTS §11 is added during implementation, when tests exist and pass.
+**Status:** REVISED 2026-12-03 after approval of Q-01–Q-06 — design-stage traceability. The "Acceptance result" column required by REQUIREMENTS §11 is added during implementation, when tests exist and pass.
 **Source:** every requirement ID in `docs/versions/V1/REQUIREMENTS.md` (99 IDs). None are omitted.
 
 **Phase numbers** refer to `IMPLEMENTATION_PLAN.md`:
@@ -62,7 +62,7 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | RBAC-002 | MUST | Scoped role assignments (DB §4.7) | user_role_assignments | users | `/users/{id}/role-assignments*` | Composite FKs, CHECKs | T-USER-02, T-DB-04 | P6 |
 | RBAC-003 | MUST | Global guards + PERMISSION_MATRIX (AZ §9) | — | authz | all | Deny by default; token roles ignored | T-UNIT-01, T-AUTHZ-01, 15, 20 | P6 |
 | RBAC-004 | MUST | CasePolicy before returning case data (AZ §7) | case_members, cases | authz, cases | `/cases/{id}*` | 404 for not visible | T-AUTHZ-02, 03, 11 | P7 |
-| RBAC-005 | MUST | DocumentPolicy re-evaluated per operation (AZ §7.3) | case_members, documents, document_versions, document_access_grants | authz, documents | `/documents/{id}/content`, `/versions/{vid}/content` | Version↔document check | T-AUTHZ-04…07, 09, 10 | P8 |
+| RBAC-005 | MUST | DocumentPolicy re-evaluated per operation (AZ §7.3) | case_members, documents, document_versions, document_access_grants | authz, documents | `/documents/{id}/content`, `/versions/{vid}/content` | Version↔document check | T-AUTHZ-04…07, 09, 10, 25, 26, T-GRANT-01…11 | P8 |
 | RBAC-006 | MUST | Anti-escalation rules (AZ §6.2) | user_role_assignments | users, authz | role-assignment endpoints | Self-modification ban, last SA | T-AUTHZ-13, 14 | P6 |
 | RBAC-007 | MUST | Deny by default (AZ §4, §9) | — | authz | all | Route-coverage test | T-AUTHZ-01, 07, 20 | P6 |
 | RBAC-008 | MUST | `role.assign` / `role.revoke` audit (AS §2.2) | audit_events | users, audit | role-assignment endpoints | Same-transaction audit | T-USER-02, T-AUD-01 | P6 |
@@ -71,7 +71,7 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 
 | Req | Pri | Architecture / design | DB entities | Module | API endpoint(s) | Security control | Tests | Phase |
 |---|---|---|---|---|---|---|---|---|
-| CASE-001 | MUST | `case:create` for IO in department (AZ §7.1) | cases | cases | `POST /cases` | Department-scoped permission | T-CASE-01, 02 | P7 |
+| CASE-001 | MUST | `case:create` for IO in department; creator is always lead (AZ §7.1, Q-01) | cases, case_members | cases | `POST /cases` | Department-scoped permission; `leadUserId` rejected | T-CASE-01, 01b, 02 | P7 |
 | CASE-002 | MUST | Reference sequences (DB §4.10) | cases, case_reference_sequences | cases | `POST /cases` | Unique constraint + row lock | T-DB-07, T-CASE-01 | P7 |
 | CASE-003 | MUST | Case columns + DTO validation (DB §4.9) | cases, case_categories | cases | `POST/PATCH /cases` | Validation | T-CASE-03 | P7 |
 | CASE-004 | MUST | `owning_department_id` NOT NULL, immutable | cases | cases | `POST /cases` | — | T-CASE-01, 02 | P7 |
@@ -80,12 +80,12 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | CASE-007 | MUST | PATCH with optimistic lock (BE §9) | cases, case_events | cases | `PATCH /cases/{id}` | `case:update`, If-Match | T-CASE-05 | P7 |
 | CASE-008 | MUST | Enums + state machine (AZ §8) | cases | cases | `PATCH /cases/{id}`, `POST /cases/{id}/status` | State gating | T-UNIT-03, T-CASE-06 | P7 |
 | CASE-009 | MUST | `case_members` (DB §4.11) | case_members | cases | `/cases/{id}/members` | Partial unique indexes | T-CASE-07, T-DB-04 | P7 |
-| CASE-010 | MUST | Member management + eligibility (AZ §6.3) | case_members | cases, authz | `POST/PATCH /cases/{id}/members*`, `/lead`, `/eligible-members` | `case.member:manage`, eligibility | T-CASE-07, 08, T-AUTHZ-17, 22 | P7 |
+| CASE-010 | MUST | Member management + eligibility (AZ §6.3) | case_members | cases, authz | `POST/PATCH /cases/{id}/members*`, `/lead`, `/eligible-members` | `case.member:manage`, eligibility | T-CASE-07, 08, 13, T-AUTHZ-17, 22, 24 | P7 |
 | CASE-011 | MUST | Closed-row history + events + audit | case_members, case_events, audit_events | cases, audit | member endpoints | Same-transaction audit | T-CASE-09 | P7 |
-| CASE-012 | MUST | SQL authorization predicate (AZ §9) | case_members, cases | cases, authz | `GET /cases` | Predicate before count | T-AUTHZ-03, T-E2E-G | P7 |
+| CASE-012 | MUST | SQL authorization predicate (AZ §9) | case_members, cases, document_access_grants | cases, authz | `GET /cases` | Predicate before count; court users' `documentCount` counts granted documents only | T-AUTHZ-03, 25, T-E2E-G | P7 |
 | CASE-013 | MUST | Filters, sort allow-list, trigram index (API §7) | cases | cases | `GET /cases` | Allow-listed sort | T-CASE-10 | P7 |
 | CASE-014 | MUST | `case_events` (DB §4.12) | case_events | cases | `GET /cases/{id}/history` | `case.history:read` | T-CASE-09 | P7 |
-| CASE-015 | MUST | Archive and reopen (AZ §7.2, §8) | cases | cases | `POST /cases/{id}/archive`, `/reopen` | DA-only reopen (Q-04) | T-CASE-11, T-UNIT-03 | P7 |
+| CASE-015 | MUST | Archive and reopen (AZ §7.2, §8) | cases | cases | `POST /cases/{id}/archive`, `/reopen` | DA-only reopen with reason (Q-04); access-reducing actions only on closed cases (Q-32) | T-CASE-11, 13, 14, T-UNIT-03 | P7 |
 | CASE-016 | MUST | Archive flag only; Object Lock (AD-06, AD-13) | cases, documents, document_versions | cases | `POST /cases/{id}/archive` | No DELETE grant; no app delete on evidence | T-CASE-12 | P7 |
 | CASE-017 | MUST | One transaction (BE §9) | cases, case_reference_sequences, case_members, case_events, audit_events | cases, database | `POST /cases`, member endpoints | — | T-CASE-04, T-DB-07 | P7 |
 
@@ -98,7 +98,7 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | DOC-003 | MUST | `case_id` NOT NULL, immutable; case from route | documents | documents | upload | Route-bound case | T-DOC-01, T-AUTHZ-16 | P8 |
 | DOC-004 | MUST | Allow-list (ST §2) | document_versions | documents | upload | — | T-DOC-01 | P8 |
 | DOC-005 | MUST | Validation pipeline V3–V7 (ST §3) | — | documents | upload, version upload | Signature + structure checks | T-UNIT-05, T-DOC-02 | P8 |
-| DOC-006 | MUST | Evidence bucket (ST §5) | document_versions (references only) | storage | upload | Least-privilege MinIO policy | T-DOC-01, T-DOC-12 | P8 |
+| DOC-006 | MUST | Evidence bucket in an S3-compatible object store (ST §5, §13). Requirement text names MinIO; amendment pending **Q-33** | document_versions (references only) | storage | upload | Least-privilege object-store policy | T-DOC-01, T-DOC-12, T-STORE-01…12 | P3, P8 |
 | DOC-007 | MUST | Metadata tables (DB §4.14–4.15) | documents, document_versions | documents | upload | — | T-DOC-01 | P8 |
 | DOC-008 | MUST | `uploaded_by`, `uploaded_at`, `created_by` | documents, document_versions | documents | upload | Server-set | T-DOC-01 | P8 |
 | DOC-009 | MUST | `document_categories` (DB §4.8) | document_categories, documents | ref, documents | `/document-categories*`, upload, PATCH | `category:manage` | T-DOC-04 | P6, P8 |
@@ -106,9 +106,9 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | DOC-011 | MUST | Inline preview for PDF/JPEG/PNG (ST §9; Q-09) | document_versions | documents | `GET .../content?disposition=inline` | CSP sandbox, nosniff | T-DOC-06, T-SEC-06 | P8 |
 | DOC-012 | MUST | Streamed download (ST §9) | document_versions | documents, storage | `GET .../content?disposition=attachment` | Authorize + audit first | T-DOC-07 | P8 |
 | DOC-013 | MUST | Listing filters + pagination (API §9) | documents | documents | `GET /cases/{id}/documents`, `GET /documents` | SQL predicate | T-DOC-05 | P8 |
-| DOC-014 | MUST | DocumentPolicy, 404 semantics, no presigned URLs (AD-08) | — | documents, authz | content routes | IDOR controls (AZ §11) | T-AUTHZ-04, 05, 09, 23, T-SEC-02 | P8 |
+| DOC-014 | MUST | DocumentPolicy, 404 semantics, no presigned URLs (AD-08) | — | documents, authz | content routes | IDOR controls (AZ §11) | T-AUTHZ-04, 05, 09, 23, 25, T-SEC-02 | P8 |
 | DOC-015 | MUST | `document_versions` (DB §4.15) | document_versions | documents | `GET/POST /documents/{id}/versions` | Immutable rows | T-DOC-08, T-DB-04 | P8 |
-| DOC-016 | MUST | New key per version; immutability; Object Lock (ST §7, §12) | document_versions | documents, storage | version upload | Trigger + grants; no app delete | T-DOC-08, T-DOC-12, T-DB-02 | P8 |
+| DOC-016 | MUST | New key per version; immutability; Object Lock (ST §7, §12) | document_versions | documents, storage | version upload | Trigger + grants; no app delete | T-DOC-08, T-DOC-12, T-DB-02, T-STORE-04…07 | P8 |
 | DOC-017 | MUST | `current_version_id` deferred FK; expected-version check (DB §4.14) | documents | documents | version upload | Row lock + 409 | T-DOC-08, 09, T-DB-05 | P8 |
 | DOC-018 | MUST | Stage → validate → copy → commit (ST §4, §8) | documents, document_versions | documents, storage | upload, version upload | DB commit last | T-FAIL-01…05, T-DB-05 | P8 |
 | DOC-019 | SHOULD | SHA-256 + duplicate warning (ST §7; Q-14) | document_versions (sha256 index) | documents | upload response `duplicateWarnings` | — | T-DOC-10 | P8 |
@@ -145,9 +145,9 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | Req | Architecture / design | Module / location | Control | Tests | Phase |
 |---|---|---|---|---|---|
 | NFR-SEC-001 | TLS at the proxy + internal TLS across hosts (AS §4, INF §13) | Deployment | HSTS, HTTPS issuer | T-SEC-08 | P3, P14 |
-| NFR-SEC-002 | Encryption at rest — **depends on Q-05 (Blocker)** (ST §10) | Infra | Volume encryption + MinIO SSE | T-SEC-08 | P3, P14 |
+| NFR-SEC-002 | Encryption at rest — **Q-05 decided: Option C in production** (volume-level; limitations in ST §10), A in development, B in V2 | Infra | Encrypted volumes for PostgreSQL, object store, Docker data root and backups | T-SEC-08 (production checklist verification) | P3, P14 |
 | NFR-SEC-003 | Env and Docker secrets; zod validation; gitleaks (AS §3) | config, infra | No tracked secrets | T-UNIT-08, T-SEC-04 | P3, P4 |
-| NFR-SEC-004 | Least-privilege matrix, DB roles, MinIO policies (AZ, AD-10, ST §6) | authz, infra | — | T-UNIT-01, T-DB-02, T-DOC-12 | P3, P6 |
+| NFR-SEC-004 | Least-privilege matrix, DB roles, object-store policies (AZ, AD-10, ST §6) | authz, infra | — | T-UNIT-01, T-DB-02, T-DOC-12, T-STORE-07, 08 | P3, P6 |
 | NFR-SEC-005 | File access only through authorized streaming (AD-08) | documents | No presigned URLs | T-AUTHZ-04…10, T-DOC-12 | P8 |
 | NFR-SEC-006 | Audit catalogue (AS §2.2) | audit | — | T-AUD-01 | P4–P9 |
 | NFR-PERF-001 | Index design (DB §7) | database | — | T-DB-06 | P2 design, P10 |
@@ -179,7 +179,7 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | DOC | 20 | 20 | 20 |
 | AUD | 9 | 9 | 9 |
 | API | 7 | 7 | 7 |
-| NFR-SEC | 6 | 6 (NFR-SEC-002 depends on Q-05) | 6 |
+| NFR-SEC | 6 | 6 | 6 |
 | NFR-PERF | 4 | 4 | 3 (NFR-PERF-004 pending Q-29) |
 | NFR-REL | 4 | 4 | 4 |
 | NFR-MAINT | 5 | 5 | 5 |
@@ -188,7 +188,7 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 
 **Explicit gaps (not silently omitted):**
 
-1. **NFR-SEC-002** has a design but **no approved mechanism** (Q-05, Blocker).
+1. **NFR-SEC-002** is met by volume-level encryption only (Q-05 Option C). It does not provide centralized key management (V2) and does not protect against a compromised running host; see ST §10.
 2. **NFR-PERF-004** has no agreed workload (Q-29).
 3. **NFR-UX-001…004** belong to frontend phases. Their designs and tests are written with the frontend design (expected gap at this stage).
 4. **DOC-011** for DOC/DOCX: preview is limited to PDF/JPEG/PNG pending Q-09. If the product owner requires DOC/DOCX preview, a conversion component (a scope and technology change) is needed.
@@ -198,3 +198,5 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
    - document sharing beyond Q-03;
    - audit reports and export;
    - automated encrypted backups (procedure only).
+6. **DOC-006** (and SCOPE / PRD wording) names MinIO; the approved direction (Q-06 Option D) is S3-compatible storage from a provider still to be selected. The requirement wording is **not** edited until the product owner approves the amendment (**Q-33**).
+7. **Object-store provider not yet selected (Q-06):** T-STORE-01…12 define the acceptance bar; P3 object-store work and P8 cannot complete until a provider passes them and is approved.

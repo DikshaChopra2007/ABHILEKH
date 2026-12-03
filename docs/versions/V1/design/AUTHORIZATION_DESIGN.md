@@ -1,6 +1,6 @@
 # ABHILEKH V1 — Authentication and Authorization Design
 
-**Status:** PROPOSED — **security-critical**. The permission matrix (§5–§7) needs explicit product-owner approval (Q-01, Q-02, Q-03, Q-04, Q-15).
+**Status:** **Security-critical.** Q-01 (permission matrices), Q-02 (cross-department membership), Q-03 (Court Authority grants) and Q-04 (case lifecycle) were **APPROVED by the product owner on 2026-12-03**, with the clarifications built into §6–§8 below. Still open: Q-15 (audit read access), Q-16 (credential setup), Q-27 (Keycloak self-service), and the new interpretation questions Q-30, Q-31, Q-32 and Q-35, which arise from the approved decisions (§12).
 **Principle:** Keycloak decides **who you are**. The ABHILEKH backend decides **what you may do**. The frontend decides nothing that matters for security.
 
 ---
@@ -167,7 +167,7 @@ flowchart TD
 | `POLICE_OFFICER` | DEPARTMENT | Work on assigned cases; upload authorized records |
 | `FORENSIC_EXPERT` | DEPARTMENT | Contribute forensic documents to assigned cases |
 | `PROSECUTOR` | DEPARTMENT | Review assigned case records |
-| `COURT_AUTHORITY` | DEPARTMENT | View explicitly shared documents of assigned cases (Q-03) |
+| `COURT_AUTHORITY` | DEPARTMENT | View only the documents explicitly shared with them, through individual, expiring grants, on cases they are assigned to as `RESTRICTED_VIEWER` (Q-03, approved) |
 
 A user may hold several roles, for example `DEPARTMENT_ADMIN` and `INVESTIGATING_OFFICER` in the same department. Capabilities are the union across roles, but every case and document action still requires membership (§7).
 
@@ -202,29 +202,45 @@ Two self-service permissions, `self:read` (`GET /me`) and `self:logout` (`POST /
 4. Only a Super Admin can create Super Admins. **The last active Super Admin cannot be deactivated or have the role revoked** (409 `LAST_SUPER_ADMIN`).
 5. Every grant and revoke writes `role.assign` / `role.revoke` audit events with the before and after state (RBAC-008).
 
-### 6.3 Case membership eligibility (Q-02)
+### 6.3 Case membership eligibility (Q-02 — APPROVED)
 
-A user can be assigned a case role only if, at assignment time **and at every later access**:
+A user can be assigned a case role only if, at assignment time **and again at every later access**:
 
 - the user is ACTIVE;
 - they hold an **eligible app role** (table below) in some department `X` where their membership is ACTIVE and `X` is ACTIVE; `X` is stored as `case_members.via_department_id`;
-- **[PROPOSED for Q-02]** `X` is the case's owning department, **or** the case role is `CONTRIBUTOR` (Forensic Expert), `REVIEWER` (Prosecutor) or `RESTRICTED_VIEWER` (Court Authority). These three roles naturally belong to other departments (forensic lab, prosecution, court). This makes cross-department participation explicit, per person, and audited, without a "participating department" grant that would open the case to a whole department.
+- `X` is the case's owning department, **or** the assignment is one of the three **approved cross-department pairings**:
+
+| App role | Case role |
+|---|---|
+| `FORENSIC_EXPERT` | `CONTRIBUTOR` |
+| `PROSECUTOR` | `REVIEWER` |
+| `COURT_AUTHORITY` | `RESTRICTED_VIEWER` |
+
+**There are no department-wide access grants.** Every cross-department participant is assigned individually, by name. The assignment is audited (`case.member_add`), and eligibility is re-checked on every request.
 
 | Case role | Eligible app roles (in `via_department_id`) |
 |---|---|
 | `LEAD_INVESTIGATOR` | `INVESTIGATING_OFFICER` (owning department only) |
 | `INVESTIGATOR` | `INVESTIGATING_OFFICER`, `POLICE_OFFICER` (owning department only) |
-| `CONTRIBUTOR` | `POLICE_OFFICER` (owning dept), `FORENSIC_EXPERT` (any dept) |
-| `REVIEWER` | `PROSECUTOR` (any dept) |
-| `RESTRICTED_VIEWER` | `COURT_AUTHORITY` (any dept) — only if Q-03 is accepted |
+| `CONTRIBUTOR` | `POLICE_OFFICER` (owning department only), `FORENSIC_EXPERT` (any department) |
+| `REVIEWER` | `PROSECUTOR` (any department) |
+| `RESTRICTED_VIEWER` | `COURT_AUTHORITY` (any department) |
 
-If the eligible role is later revoked, or the membership or department becomes inactive, the case membership row **stays** (history) but grants **nothing** until fixed. Department Admins can list such "ineffective assignments".
+If the eligible role is later revoked, or the membership or department becomes inactive, the case membership row **stays** (for history) but grants **nothing** until fixed. Department Admins can list such "ineffective assignments".
 
 ## 7. Case-level and document-level permissions
 
-### 7.1 Case-role matrix (PROPOSED — Q-01, Q-03, Q-04)
+### 7.1 Case-role matrix (APPROVED — Q-01, Q-03, Q-04; open interpretation points marked Q-30, Q-32)
 
-Applies to **active case members** whose eligibility (§6.3) currently holds. "DA" is a Department Admin of the case's **owning** department who is *not* a member.
+Applies to **active case members** whose eligibility (§6.3) currently holds. "DA" is a Department Admin of the case's **owning** department who is *not* a member. A DA who is also assigned as a case member, through an eligible operational role, gets that case role's permissions in addition.
+
+Approved clarifications (product owner, 2026-12-03):
+
+- **SUPER_ADMIN:** platform administration only. No case or document access through this role.
+- **DEPARTMENT_ADMIN:** views metadata of cases owned by their department, manages assignments and performs the administrative case actions below. **No document preview or download** unless separately assigned as a case member with an appropriate role.
+- **INVESTIGATING_OFFICER:** the only role that may create cases. **The creator automatically becomes `LEAD_INVESTIGATOR`.**
+- **CONTRIBUTOR:** uploads documents, and creates new versions only of documents they originally uploaded.
+- **REVIEWER (Prosecutor):** reads, previews and downloads the assigned case's documents. Cannot upload, edit or archive.
 
 | Permission | LEAD | INVESTIGATOR | CONTRIBUTOR | REVIEWER | RESTRICTED_VIEWER | DA (non-member) |
 |---|---|---|---|---|---|---|
@@ -232,35 +248,57 @@ Applies to **active case members** whose eligibility (§6.3) currently holds. "D
 | `case:update` (title, description, category, priority) | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 | `case:change-status` | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | `case:archive` | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| `case:reopen` | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ ("with appropriate authorization", Q-04) |
+| `case:reopen` | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ (reason mandatory, Q-04) |
 | `case.member:read` | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
 | `case.member:manage` (add/remove/change non-lead members) | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
 | `case.lead:assign` (swap lead) | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
 | `case.history:read` | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
-| `document:list` / `document:read-metadata` | ✅ | ✅ | ✅ | ✅ | granted docs only | ✅ metadata only |
+| `document:list` / `document:read-metadata` | ✅ | ✅ | ✅ | ✅ | granted docs only (unshared documents are invisible: not listed, not counted, not searchable) | ✅ metadata only |
 | `document:upload` (new document) | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
 | `document:version-create` | ✅ | ✅ | own documents only | ❌ | ❌ | ❌ |
 | `document:update-metadata` | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 | `document:archive` / `document:restore` | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | `document:preview` | ✅ | ✅ | ✅ | ✅ | granted docs only | ❌ |
 | `document:download` | ✅ | ✅ | ✅ | ✅ | granted docs only | ❌ |
-| `document.grant:manage` (Q-03) | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| `document.grant:create` (court grant, Q-03) | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| `document.grant:revoke` | ✅ | ✅ (Q-30) | ❌ | ❌ | ❌ | ❌ |
+| `document.grant:read` (list a document's grants) | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 | `document.access-history:read` | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
 An `AUDITOR` reads document access history through `/audit-events?documentId=…`, not through the case.
 A `SUPER_ADMIN` has **no** row in this table: no case visibility through the role (SCOPE §3).
 
-**Case creation** (`case:create`): an actor with `INVESTIGATING_OFFICER` in the target owning department, where both membership and department are ACTIVE. The creator becomes `LEAD_INVESTIGATOR` automatically in the same transaction, unless they nominate another eligible Investigating Officer as lead, in which case the creator becomes `INVESTIGATOR` [PROPOSED, Q-01].
+**Case creation** (`case:create`, approved): only an actor holding `INVESTIGATING_OFFICER` in the target owning department, with ACTIVE membership in an ACTIVE department. **The creator always becomes `LEAD_INVESTIGATOR`**, in the same transaction. There is no option to nominate a different lead at creation. A Department Admin can change the lead afterwards through `case.lead:assign`.
 
-### 7.2 Case-state gating (Q-04)
+**Court Authority grants (Q-03, approved):**
+
+- A grant names **one individual user** (an effective `RESTRICTED_VIEWER` of the same case) and **one specific document**.
+- **An expiry date is mandatory.** The maximum duration is Q-31.
+- Grant creation, revocation and expiry are all audited (`document.grant_create`, `document.grant_revoke`, `document.grant_expired`). Expiry takes effect at access time, the moment `expires_at` passes. It is recorded in the audit trail by the expiry sweep (AD-16) within one sweep interval, and also as a `DENIED` event (reason `GRANT_EXPIRED`) whenever an expired grant is presented.
+- **"Authorized investigators can revoke grants"** is interpreted as: the case `LEAD_INVESTIGATOR` creates grants; the `LEAD_INVESTIGATOR` and any `INVESTIGATOR` on the case may revoke them (Q-30).
+- When a `RESTRICTED_VIEWER` is removed from the case, all their active grants on that case's documents are revoked in the same transaction (reason `MEMBER_REMOVED`, audited).
+- A court user cannot see unshared documents **or their metadata**. Unshared documents do not appear in document lists, cross-case search, `documentCount`, or case history (which `RESTRICTED_VIEWER` cannot read at all). Their IDs return 404.
+- **Grant scope:** a grant covers the document and **all of its versions, including versions added while the grant is active** (Q-35).
+
+### 7.2 Case-state gating (Q-04 — APPROVED)
+
+Approved rules:
+
+- Archive only CLOSED cases.
+- CLOSED and archived cases are read-only: **no uploads, new versions or metadata edits**.
+- Existing authorized members can still view and download existing documents.
+- Only the owning department's DEPARTMENT_ADMIN can reopen, and a reason is mandatory.
+- Reopening restores `UNDER_INVESTIGATION` and is audited.
 
 | Case state | Allowed |
 |---|---|
 | `NEW`, `UNDER_INVESTIGATION`, `UNDER_REVIEW`, `PENDING` | Everything in §7.1 |
-| `CLOSED` (not archived) | Read operations; `case:change-status` back to `UNDER_INVESTIGATION` is **only through `case:reopen`**; `case:archive`. **No uploads, versions or metadata edits** |
-| Archived (always CLOSED) | Read operations only (preview and download still allowed: evidence remains accessible); `case:reopen` (clears archive and moves to `UNDER_INVESTIGATION`, reason required) |
+| `CLOSED` (not archived) | Reads (metadata, preview, download); `case:archive` (LEAD or DA); `case:reopen` (DA). **Leaving CLOSED is possible only through `case:reopen`.** Access-*reducing* actions are permitted: remove member, revoke grant (Q-32). **Not permitted:** uploads, new versions, case or document metadata edits, document archive or restore, adding or changing members, swapping the lead, creating grants |
+| Archived (always CLOSED) | Same as CLOSED, except `case:archive` is not applicable. `case:reopen` clears the archive flag and sets `UNDER_INVESTIGATION` |
 
-Document `ARCHIVED` status: hidden from default listings and **read-only** (no new versions), but still previewable and downloadable by members who could access it before.
+**Consequence of Q-32 that needs confirming:** court grants cannot be **created** after a case is CLOSED. Sharing with a court must happen while the case is open, typically `UNDER_REVIEW`, or after a DA reopens it.
+
+Document `ARCHIVED` status: hidden from default listings and **read-only** (no new versions, no new grants), but still previewable and downloadable by members, and by grantees with a live grant.
 
 ### 7.3 Document-level authorization (RBAC-005)
 
@@ -275,7 +313,9 @@ canAccessDocument(actor, document, action):
         else: FORBIDDEN (403)          // content, upload, version etc. are not DA capabilities
      else: NOT_VISIBLE (404)
   if member.caseRole == RESTRICTED_VIEWER:
-     require activeGrant(document.id, actor.userId) where (expires_at is null or > now()) else NOT_VISIBLE (404)
+     grant = grant(document.id, actor.userId) where revoked_at is null and expiry_recorded_at is null
+     if grant is null: NOT_VISIBLE (404)
+     if grant.expires_at <= now(): audit DENIED reason GRANT_EXPIRED; NOT_VISIBLE (404)
   require CASE_ROLE_MATRIX[member.caseRole] contains action  else FORBIDDEN (403)
   require caseStateAllows(case, action) and documentStateAllows(document, action) else CONFLICT (409 CASE_READ_ONLY)
   if action == version-create and member.caseRole == CONTRIBUTOR: require document.createdBy == actor.userId else FORBIDDEN
@@ -309,7 +349,7 @@ stateDiagram-v2
     ARCHIVED --> UNDER_INVESTIGATION: reopen (DA, reason)
 ```
 
-`ARCHIVED` is not a value of `case_status`. It is `is_archived = true` with `status = CLOSED` (DATABASE_DESIGN I-8). The PRD names the five statuses but not their transitions, so **the transitions above are a proposal** (Q-04).
+`ARCHIVED` is not a value of `case_status`. It remains an archive flag: `is_archived = true` with `status = CLOSED` (DATABASE_DESIGN I-8). **The transitions above were approved under Q-04 (2026-12-03).** Every transition (status change, archive, reopen) writes a `case_events` row and an audit event.
 
 ## 9. Server-side enforcement mechanics
 
@@ -333,7 +373,8 @@ stateDiagram-v2
 | Role revoked | Next request | Same |
 | Membership ended or department deactivated | Next request | Actor excludes those roles; case eligibility re-evaluated |
 | Removed from case | Next request | Policy reads active `case_members` |
-| Grant revoked or expired | Next request | Policy checks `revoked_at` and `expires_at` |
+| Grant revoked or expired | Next request (expiry takes effect at `expires_at` exactly) | Policy checks `revoked_at`, `expiry_recorded_at` and `expires_at > now()`. The sweep only records expiry in the audit; it is not what enforces it |
+| Court user removed from case | Same transaction | Their active grants on that case are revoked automatically |
 | Logout | Next request (via `auth_sessions.ended_at`) | §3 |
 
 No authorization data is cached across requests in V1. The cost is about two indexed queries per request, which is acceptable at V1 scale. [FUTURE] a short-TTL cache with explicit invalidation.
@@ -351,12 +392,16 @@ No authorization data is cached across requests in V1. The cost is about two ind
 | Admin reading evidence | Admin roles carry no document permissions |
 | Stale frontend state | The backend is authoritative. The frontend uses `/me` only to adjust the UI |
 
-## 12. Items needing product-owner approval
+## 12. Decision status
 
-- **Q-01:** the whole matrix in §6.1 and §7.1, in particular: Department Admins see case metadata but not documents; Super Admins have no case access; Investigating Officers alone create cases; Contributors version only their own documents; Reviewers may download.
-- **Q-02:** cross-department eligibility (§6.3).
-- **Q-03:** Court Authority via `RESTRICTED_VIEWER` + explicit document grants, or defer the Court Authority's functional access to a later release.
-- **Q-04:** state machine and read-only rules (§7.2, §8).
+**Approved (2026-12-03):** Q-01 (matrices, with the clarifications in §7.1), Q-02 (individual cross-department pairings), Q-03 (`RESTRICTED_VIEWER` + mandatory-expiry grants), Q-04 (state machine and read-only rules).
+
+**Still open:**
+
 - **Q-15:** auditor scope (platform-only in V1?) and whether Super Admin or Department Admin may read audit records.
 - **Q-16:** provisioning and credential setup method.
 - **Q-27:** Keycloak self-service restrictions.
+- **Q-30 (new):** who may revoke court grants. Proposed: LEAD and INVESTIGATOR (creation stays LEAD-only).
+- **Q-31 (new):** maximum court-grant duration and renewal. Proposed: at most 90 days (configurable); renewal by creating a new grant once the old one has expired or been revoked.
+- **Q-32 (new):** on CLOSED and archived cases, allow access-reducing actions (remove member, revoke grant) and block access-expanding ones (add member, create grant). As a result, court sharing must happen before closure.
+- **Q-35 (new):** grant scope. Proposed: the whole document, including versions added during the grant. Alternative: pin each grant to the version current at grant time.

@@ -1,6 +1,11 @@
 # ABHILEKH V1 — Document Storage and Integrity Design
 
-**Status:** PROPOSED — awaiting approval. Depends on Q-05 (encryption at rest), Q-06 (MinIO distribution), Q-07 (limits and formats), Q-08 (malware scanning), Q-09 (preview), Q-14 (duplicates), Q-18 (Object Lock retention), Q-21 (no deletion).
+**Status:** PROPOSED (revised 2026-12-03) — awaiting approval of the revision.
+
+- **Decided:** Q-05 (encryption at rest: Option C in production, A in development, B in V2), Q-06 direction (**Option D:** an actively maintained S3-compatible object store with versioning and Object Lock).
+- **Open:** the **provider selection** under Q-06 (§13), Q-07 (limits and formats), Q-08 (malware scanning), Q-09 (preview), Q-14 (duplicates), Q-18 (Object Lock retention), Q-21 (no deletion), Q-33 (requirement wording).
+
+**Terminology.** "**Object store**" means the S3-compatible object storage service selected under Q-06. The design depends only on the standard S3 API features listed in §13.2, never on vendor-specific APIs. Bucket, identity and policy names below are logical; their provider-specific configuration is written once the provider is chosen.
 
 **Integrity scope statement.** V1 computes and stores a SHA-256 hash of every stored version, and keeps the original bytes in an object store the application cannot overwrite or delete. **V1 does not provide blockchain anchoring, independent verification, or cryptographic proof of immutability.** Those belong to V2 (PRD Module 3). A stored hash shows which bytes were recorded. It does not establish that a document is authentic or true (PRD §3.4).
 
@@ -11,8 +16,9 @@
 1. **Original evidence is never overwritten or deleted by the application.** Every version is a new object under a new key, and the application credential has no delete permission on the evidence bucket (AD-06).
 2. **Nothing is available before it is validated** (and scanned, if enabled).
 3. **No metadata without bytes, and no partially written metadata.** The DB commit is the last step (DOC-018, NFR-REL-002).
-4. **The browser never talks to MinIO.** All access goes through the backend, with authorization and audit (AD-07, AD-08).
+4. **The browser never talks to the object store.** All access goes through the backend, with authorization and audit (AD-07, AD-08).
 5. **Storage keys never contain user input.**
+6. **Provider replaceability.** Only the backend `storage` module uses the S3 API (AWS SDK for JavaScript v3). Nothing outside it knows which provider is in use.
 
 ## 2. Allowed formats and limits (DOC-004, DOC-005; Q-07)
 
@@ -68,7 +74,7 @@ sequenceDiagram
     end
     A->>S: ranged GETs for structural validation
     A->>V: INSTREAM scan (GET stream from staging)
-    A->>E: CopyObject staging/{uploadId} → cases/{caseId}/documents/{documentId}/versions/{versionId}
+    A->>E: CopyObject staging/{uploadId} → v1/cases/{caseId}/documents/{documentId}/versions/{versionId}
     Note over E: bucket default Object Lock retention applies; object version id returned
     A->>D: BEGIN; lock case/document; re-check policy & writability & expectedCurrentVersionNumber;<br/>insert documents/document_versions; update counters/current; case_events; audit SUCCESS; COMMIT
     alt commit fails
@@ -88,12 +94,12 @@ sequenceDiagram
 
 **Why the DB commit comes after the copy:** a committed version row must always point at existing bytes. The reverse order (commit, then copy) could produce metadata for missing content, which is exactly what DOC-018 forbids.
 
-## 5. MinIO buckets and object keys
+## 5. Buckets and object keys
 
 | Bucket (configurable names) | Purpose | Versioning | Object Lock | Lifecycle | Encryption |
 |---|---|---|---|---|---|
-| `abhilekh-staging` | Temporary landing area for uploads | Off | Off | Expire objects after 1 day; abort incomplete multipart after 1 day | SSE (Q-05) |
-| `abhilekh-evidence` | Original and versioned document bytes | **On** (required by Object Lock) | **On, set at bucket creation** (cannot be enabled later). Default retention **GOVERNANCE**, period per Q-18 | None | SSE (Q-05) |
+| `abhilekh-staging` | Temporary landing area for uploads | Off | Off | Expire objects after 1 day; abort incomplete multipart after 1 day | Volume encryption (production); provider SSE with a dev-only key (development) — §10 |
+| `abhilekh-evidence` | Original and versioned document bytes | **On** (required by Object Lock) | **On, set at bucket creation** (with S3 Object Lock this cannot be enabled later). Default retention **GOVERNANCE**, period per Q-18 | None | Same as staging |
 
 **Evidence key format:** `v1/cases/{caseId}/documents/{documentId}/versions/{versionId}`
 
@@ -106,25 +112,27 @@ sequenceDiagram
 
 **Bucket hardening:**
 
-- No anonymous or public policies.
-- The MinIO Console is not exposed beyond localhost in development, nor publicly in production.
+- No anonymous or public access.
+- Any provider admin console is bound to localhost in development and is not exposed in production.
 - TLS on the S3 endpoint in production.
 
-## 6. Storage access policies
+## 6. Storage access policies (logical)
 
-| MinIO identity | Used by | Permissions |
+Implemented with whatever per-identity policy mechanism the chosen provider offers: S3 bucket policies and/or IAM-style user policies. Expressing exactly this permission split is **a must-have of the provider evaluation** (§13.2, M4).
+
+| Storage identity | Used by | Permissions |
 |---|---|---|
 | `abhilekh-app` | Backend runtime | `staging`: `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts`. `evidence`: `s3:PutObject`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:GetObjectRetention`, `s3:GetBucketObjectLockConfiguration` (read-only startup check). **No** `s3:DeleteObject*`, `s3:PutObjectRetention`, `s3:BypassGovernanceRetention`, `s3:PutBucket*` or `s3:ListBucket` on evidence |
-| `abhilekh-ops` | Operators only: reconciliation cleanup, restore | Evidence: list, get, `s3:BypassGovernanceRetention` + delete **for confirmed orphans only** (procedure §8). Credentials kept outside the application environment |
+| `abhilekh-ops` | Operators only: reconciliation cleanup, restore | Evidence: list, get, and `s3:BypassGovernanceRetention` + delete **for confirmed orphans only** (procedure §8). Credentials kept outside the application environment |
 | `abhilekh-backup` | Backup job | Read-only list and get on evidence; write to the backup target |
-| root | Bootstrap only (init container) | Root credentials are not used by any running service |
+| Administrative / root | Bootstrap only (init job) | Not used by any running service |
 
 `ListBucket` is denied to the app on evidence, so a compromised app cannot enumerate evidence keys. It already knows the keys it needs from the DB.
 
 ## 7. Metadata persistence, hashing and versioning
 
 - **SHA-256** is computed by the backend over the exact byte stream it writes to staging, which is the same content later copied to evidence. Stored as lowercase hex in `document_versions.sha256` (DATABASE_DESIGN §4.15).
-- [OPTIONAL, recommended — cheap] Send `x-amz-checksum-sha256` (S3 flexible checksums) so MinIO verifies the bytes it receives. Compatibility with the chosen MinIO release is checked in the Phase 3 spike. If it is unsupported, V1 relies on the in-app hash and TLS.
+- [Should-have, §13.2 S1] Send `x-amz-checksum-sha256` (S3 flexible checksums) so the store verifies the bytes it receives, if the chosen provider supports it. Otherwise V1 relies on the in-app hash and TLS.
 - **Version lifecycle:**
   1. Upload creates version 1, which is `current`.
   2. Each new upload creates version N+1 in **one transaction** that also moves `documents.current_version_id` and `latest_version_number`.
@@ -152,6 +160,8 @@ sequenceDiagram
 4. Write the report to a file and the operational log, with an `audit_events` entry `storage.reconciliation_run` (actor SYSTEM, counts only).
 5. Orphan removal is a **separate, manual, two-step** operator action: confirm the object has no row → delete with governance bypass. It is recorded in the operations log. The application never deletes evidence automatically.
 
+The script uses only the standard S3 API (ListObjectsV2, HeadObject, DeleteObject with `x-amz-bypass-governance-retention`), so it is provider-independent.
+
 ## 9. Download and preview
 
 Authorization and audit come first (SYSTEM_ARCHITECTURE §8, AUTHORIZATION_DESIGN §7.3), then:
@@ -166,29 +176,41 @@ Authorization and audit come first (SYSTEM_ARCHITECTURE §8, AUTHORIZATION_DESIG
   - `Cache-Control: no-store`
   - `Cross-Origin-Resource-Policy: same-origin`
 - The frontend is expected to render PDFs with PDF.js (scripting disabled) inside a sandboxed iframe. That is a frontend-phase detail; the backend headers are the control.
-- Optional integrity spot-check: none in V1. Full re-hash verification is V2.
+- **Court grants:** a `RESTRICTED_VIEWER` reaches this path only with a live grant (AUTHORIZATION_DESIGN §7.3).
 
-## 10. Encryption at rest (NFR-SEC-002, Q-05)
+## 10. Encryption at rest (NFR-SEC-002 — Q-05 APPROVED)
 
-NFR-SEC-002 is a MUST. **How it is met depends on a decision (Q-05).** Options:
+**Decision (product owner, 2026-12-03):** Option C for production V1, Option A for development, Option B for V2.
 
-| Option | What it covers | New components | Assessment |
-|---|---|---|---|
-| A. MinIO SSE-S3 using MinIO's built-in single static key (`MINIO_KMS_SECRET_KEY`), with bucket default encryption | Evidence and staging objects | None | **Development only.** The key sits in the MinIO environment, and MinIO documents this mode as unsuitable for production |
-| B. MinIO SSE-KMS via MinIO KES + an external KMS/HSM or Vault | Objects, with proper key management and rotation | KES + KMS | Production-grade, but key management is V2 scope ("Enhanced encryption and key management") |
-| C. Host or volume encryption (BitLocker/LUKS or encrypted cloud volumes) for the MinIO **and** PostgreSQL data volumes | Objects, the database, WAL and backups at the volume level | None (operating system) | Simple. Protects against disk and media theft, not against a compromised host |
+| Environment | Mechanism |
+|---|---|
+| **Production V1 (Option C)** | The volumes holding PostgreSQL data **and WAL**, the object store's data, any PostgreSQL WAL archive, and the Docker data root (container logs and temporary files) are encrypted at the operating-system or platform level: LUKS/dm-crypt on Linux, BitLocker on Windows Server, or encrypted volumes from the hosting platform. **Backups are encrypted separately**, with their own keys (§11) |
+| **Development (Option A)** | The object store's server-side encryption with a **development-only static key** configured in the local environment, so the SSE code paths and bucket defaults are exercised. If the chosen provider has no static-key SSE mode, development runs without SSE, and that is recorded in the provider evaluation (§13) |
+| **V2 (Option B)** | Integration with a proper KMS/HSM or equivalent centralized key management: per-bucket or per-object keys, rotation, access policies on keys, and key-usage audit |
 
-**Proposal:** V1 = **C for PostgreSQL and MinIO volumes in production, plus A in development** (so code paths and headers are exercised), with **B planned for V2**. Backups are encrypted separately (§11). This must be approved, because "encrypted at rest" will be claimed only in this precise sense.
+**Limitations of V1 production encryption (stated precisely; do not overstate):**
+
+- **What it protects:** data on storage media that is stolen, lost, decommissioned without wiping, or read offline (a disk, a snapshot taken at the block layer from a powered-off volume, a discarded server).
+- **What it does not protect against:**
+  - anyone or anything that can read files on the **running, unlocked** host (host administrators, a compromised container or host, a hypervisor or cloud administrator with live access);
+  - a compromised application, or stolen database or object-store credentials (data is served decrypted through normal interfaces);
+  - SQL-level access to PostgreSQL;
+  - data copied off the volume by legitimate tools: logical dumps and exports are plaintext unless encrypted separately (hence the separately encrypted backups).
+- **Key management:** volume keys are held per host (TPM and/or passphrase or recovery key, managed by the operations team). **V1 has no centralized key management, no per-object or per-tenant keys, no automated key rotation, and no audit of key usage.** Rotating a volume key requires re-encryption or a planned procedure.
+- **Coverage gaps to close operationally:** swap must be encrypted or disabled; every volume that may hold document bytes or DB pages (temporary upload space if any, container logs, crash dumps) must be on encrypted storage; staging objects are on the same encrypted volume as evidence.
+- **Claim wording for V1 documentation and release notes:** "Stored documents and database files are encrypted at rest at the volume level in production. Centralized key management is planned for V2." Nothing beyond this may be claimed.
+
+**Verification (T-SEC-08):** a production deployment checklist records, for every data-bearing volume, that encryption is active (e.g. `cryptsetup status` / `manage-bde -status` output), plus the encryption status of the backup target.
 
 ## 11. Backup and restoration (NFR-REL-004)
 
 - **Consistency approach:** evidence objects are immutable and only ever added. So a backup taken as **(1) PostgreSQL first, (2) evidence bucket second** always yields object storage that is a superset of what the DB references. A restore is therefore consistent: some objects may be unreferenced (the newest uploads after the DB snapshot, which reconciliation will report), but no DB row lacks its object.
-- **PostgreSQL:** nightly `pg_dump -Fc` (V1 baseline) plus WAL archiving for point-in-time recovery [proposed, Q-25]. Backups encrypted (e.g. `age`/GPG or an encrypted target) and stored off-host.
-- **MinIO evidence:** `mc mirror` (or site replication) to a separate backup target with versioning, using `abhilekh-backup` credentials. Staging is not backed up.
+- **PostgreSQL:** nightly `pg_dump -Fc` (V1 baseline) plus WAL archiving for point-in-time recovery [proposed, Q-25]. **Backups encrypted separately** (e.g. `age`/GPG, or an encrypted backup target with independently managed keys) and stored off-host.
+- **Evidence bucket:** copied to a separate, versioned backup target using `abhilekh-backup` credentials, by S3-level replication or mirroring with the chosen provider's tooling or a provider-neutral S3 sync tool (decided in §13). Staging is not backed up.
 - **Keycloak DB:** included in the PostgreSQL backups (separate database).
 - **Restore procedure (documented and tested before release, TESTING_STRATEGY §9):**
   1. Restore PostgreSQL to a point in time.
-  2. Restore the evidence bucket (Object Lock must be enabled on the **target** bucket before restoring).
+  2. Restore the evidence bucket. Object Lock must be enabled on the **target** bucket before restoring.
   3. Run reconciliation and expect **zero missing objects**.
   4. Verify the SHA-256 of a random sample against `document_versions.sha256`.
 - RPO and RTO targets are not defined in the sources (Q-25).
@@ -201,5 +223,66 @@ NFR-SEC-002 is a MUST. **How it is met depends on a decision (Q-05).** Options:
 | An application bug or compromise deletes or overwrites an object | No delete permission on evidence; Object Lock retention (GOVERNANCE); bucket versioning; reads pinned to object version ID |
 | Metadata changed to point at different bytes | `document_versions` immutable (trigger + no UPDATE grant); `current_version_id` can only point at versions of the same document (composite FK) |
 | Accidental document "deletion" | No delete endpoint (405 + audit); archive only |
-| Silent corruption | SHA-256 stored at ingest; V2 verification; backups |
+| Silent corruption | SHA-256 stored at ingest; V2 verification; backups; provider bit-rot protection where available (§13.2 S3) |
 | Privileged operator abuse | Separate ops credentials; governance-bypass deletes only through a documented manual procedure. **Not fully preventable in V1**, which is stated honestly; COMPLIANCE mode or external anchoring are V2 options (Q-18) |
+
+## 13. Object-store provider selection (Q-06 — direction approved, selection pending)
+
+### 13.1 Constraints from the product-owner decision
+
+- **Preferred:** an **actively maintained** S3-compatible object store supporting versioning and Object Lock (Option D).
+- **Excluded:** unmaintained MinIO community images for production; building and maintaining our own MinIO distribution.
+- **Allowed for evaluation:** commercial MinIO AIStor, if licensing, support and cost are acceptable.
+- **AGPLv3 software** must not be adopted for production until its licensing obligations have been reviewed and approved.
+- The backend keeps the S3 abstraction (AD-05) so the provider stays replaceable.
+
+### 13.2 Evaluation criteria
+
+**Must-have (any failure disqualifies):**
+
+| # | Criterion |
+|---|---|
+| M1 | S3 API compatibility with AWS SDK v3 for the operations used: PutObject, multipart upload / abort / list parts, CopyObject (server-side), GetObject with `VersionId` and ranges, HeadObject, ListObjectsV2, DeleteObject with governance bypass |
+| M2 | Bucket versioning, with version IDs returned on write and copy |
+| M3 | S3 Object Lock: lock-enabled bucket creation, **bucket default retention in GOVERNANCE mode**, enforcement that rejects deletion or overwrite of locked versions, and bypass only for an identity explicitly granted `s3:BypassGovernanceRetention` |
+| M4 | Per-identity policies able to express the exact permission split in §6 (app: put/get but no delete or list on evidence; full staging access) |
+| M5 | Lifecycle rules: object expiration and abort-incomplete-multipart on the staging bucket |
+| M6 | Actively maintained: regular releases within the last 6 months, a published security-advisory or CVE process, an identifiable maintainer or vendor |
+| M7 | License acceptable to the organization. AGPLv3 only after the review required by the product owner |
+| M8 | Runs as a pinned, published container image on Docker Desktop (Windows 16 GB): single-node footprint ≤ ~1 GiB RAM for development; a documented production topology with redundancy |
+| M9 | Supports a backup or replication path to a separate target that preserves versions |
+
+**Should-have (scored):**
+
+| # | Criterion |
+|---|---|
+| S1 | `x-amz-checksum-sha256` support |
+| S2 | Server-side encryption with a development static key (Q-05 Option A) and a KMS integration path (Option B, V2) |
+| S3 | Erasure coding or bit-rot protection in production topology |
+| S4 | Object Lock legal hold (useful for V6) |
+| S5 | Operational maturity: documentation, monitoring endpoints, health checks, community or vendor support |
+| S6 | Data residency fit with the deployment model (Q-26) |
+
+### 13.3 Candidates to evaluate
+
+Feature claims are **to be verified** by the conformance suite; nothing here is assumed true.
+
+| Candidate | License | Notes to verify |
+|---|---|---|
+| Ceph Object Gateway (RGW) | LGPL | Mature and widely deployed; Object Lock, versioning, lifecycle, bucket policies, SSE with KMS integration. **Heavy** to operate; development footprint may exceed M8 (a single-node demo image may help) |
+| SeaweedFS (S3 gateway) | Apache 2.0 | Lightweight. Maturity of versioning and Object Lock support must be verified (M2, M3) |
+| RustFS | Apache 2.0 | Young project positioned as MinIO-compatible. Production maturity and maintenance track record are the key risk (M6) |
+| Zenko CloudServer (Scality) | Apache 2.0 | S3 server with versioning and Object Lock. Maintenance cadence and backend options to verify |
+| MinIO AIStor (commercial) | Commercial | Functionally closest to the original design. Licensing, support and cost need approval |
+| Managed S3 (public or sovereign cloud) | Service terms | Full Object Lock semantics. Only if the deployment model and data-residency rules allow it (Q-26) |
+| *Excluded:* MinIO community image (unmaintained) and self-built MinIO | AGPLv3 | Per product-owner decision |
+| *Excluded until licence review:* Garage | AGPLv3 | Also likely lacks M2/M3, to be confirmed only if the licence is approved |
+
+### 13.4 Evaluation method (time-boxed spike, needs approval to run)
+
+1. For each shortlisted candidate (expected 2–3 after a desk review against M6/M7/M8), run it locally from a pinned image.
+2. Run the **storage conformance suite** (TESTING_STRATEGY §7.6, T-STORE-01…12) using the backend's actual S3 client configuration and the §6 identities.
+3. Measure memory and disk footprint, and record the results in `docs/versions/V1/design/OBJECT_STORE_EVALUATION.md` (to be created by the spike).
+4. Recommend one provider for product-owner approval. The selection closes Q-06.
+
+The conformance suite is then **kept in CI** against the selected provider, so a provider upgrade or replacement is re-verified automatically.

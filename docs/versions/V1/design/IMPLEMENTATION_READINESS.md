@@ -1,8 +1,14 @@
 # ABHILEKH V1 — Implementation Readiness Report
 
-**Date:** 2026-12-03
+**Date:** 2026-12-03 (revision 2, after the product-owner decisions on Q-01…Q-06)
 **Scope:** V1 — Case and Document Management only
-**Verdict:** ❌ **NOT READY FOR IMPLEMENTATION.** Six Blocker decisions are unresolved (§8). The design is complete enough that, once those decisions are made, implementation can start without further architectural work beyond the small updates each answer requires.
+**Verdict:** ❌ **NOT READY FOR IMPLEMENTATION.**
+
+- Five of the six original Blockers are **resolved** (Q-01…Q-05).
+- **Q-06 is only partly resolved.** The direction is approved (Option D: a maintained S3-compatible provider), but **no provider has been selected yet**. Provider selection remains a **Blocker** for the object-store parts of Phase 3 and for Phase 8.
+- One new **High** decision (**Q-33**, amending the "MinIO" wording in the requirement documents) and five new **Medium** decisions (Q-30, Q-31, Q-32, Q-34, Q-35) arose from the approved answers.
+
+Implementation must not begin until the product owner approves this revised design **and** the remaining blocker is closed, or explicitly scoped as described in §10.
 
 ---
 
@@ -10,21 +16,32 @@
 
 ABHILEKH V1 is a **NestJS modular monolith** behind a **Next.js BFF**:
 
-- **Keycloak (OIDC, Authorization Code + PKCE)** authenticates users. The backend is a pure resource server. It validates access tokens on every request, maps the token `sub` to an application user, and **re-resolves that user's status, roles and memberships from PostgreSQL on every request**. Keycloak roles are never trusted for authorization.
+- **Keycloak (OIDC, Authorization Code + PKCE)** authenticates users.
+  - The backend is a pure resource server. It validates access tokens on every request and maps the token `sub` to an application user.
+  - It **re-resolves that user's status, roles and memberships from PostgreSQL on every request**. Keycloak roles are never trusted for authorization.
 - **Authorization is layered and deny-by-default:**
   1. authentication;
   2. a role capability (platform- or department-scoped);
   3. department scope;
-  4. case membership with a case role;
-  5. case and document state;
-  6. a per-document grant (for court users).
+  4. case membership with a case role, including the approved cross-department pairings re-validated on every access (Q-02);
+  5. case and document state (Q-04, Q-32);
+  6. a per-document, **mandatorily expiring** grant for court users (Q-03).
 
-  No role grants blanket case access. Admin and auditor roles grant **no** document content access.
-- **Document bytes live in MinIO, metadata in PostgreSQL.** Uploads stream through the backend into a self-cleaning **staging** bucket, where they are validated and optionally scanned. They are then server-side-copied into a versioned, Object-Lock-protected **evidence** bucket. Metadata is committed last, in one short transaction. The application has **no delete permission** on evidence, and every version is a new immutable object and an immutable DB row with its SHA-256.
-- **Audit** goes to an append-only PostgreSQL table. It is written in the same transaction as each change, and fail-closed for document content access. It is protected by grants and triggers, but **not described as immutable** (tamper evidence is V2).
+  No role grants blanket case access. Super Admin has no case access. Department Admin sees case metadata and manages cases, but gets no preview or download unless separately a member. Auditor gets no document content access.
+- **Document bytes live in an S3-compatible object store; metadata lives in PostgreSQL.**
+  - The provider is selected by evaluation (Q-06, DOCUMENT_STORAGE_DESIGN §13). The unmaintained MinIO community image is not used in production.
+  - Uploads stream through the backend into a self-cleaning **staging** bucket, where they are validated and optionally scanned.
+  - They are then server-side-copied into a versioned, Object-Lock-protected **evidence** bucket.
+  - Metadata is committed last, in one short transaction.
+  - The application has **no delete permission** on evidence. Every version is a new immutable object and an immutable DB row with its SHA-256.
+- **Encryption at rest (Q-05):** volume-level encryption in production; object-store SSE with a development-only static key in development (synthetic data only); centralized key management in V2. Its limitations are documented in DOCUMENT_STORAGE_DESIGN §10.
+- **Audit** goes to an append-only PostgreSQL table.
+  - It is written in the same transaction as each change, and fail-closed for document content access.
+  - It is protected by grants and triggers, but **not described as immutable**; tamper evidence is V2.
+  - Grant expiry is recorded by an in-process sweep (AD-16).
 - **No Redis, BullMQ, AI, blockchain or collaboration components** in V1.
 
-## 2. Final technology decisions (proposed)
+## 2. Final technology decisions
 
 | Concern | Decision | Status |
 |---|---|---|
@@ -33,33 +50,35 @@ ABHILEKH V1 is a **NestJS modular monolith** behind a **Next.js BFF**:
 | ORM | Prisma; major version confirmed by spike (Q-28) | Approved direction |
 | Database | PostgreSQL 17 (≥ 15 required) | Approved direction; patch pinned at Phase 3 |
 | Identity | Keycloak 26.x, OIDC Auth Code + PKCE, BFF (Q-10) | Approved direction; BFF pending |
-| Object storage | MinIO via the S3 API (AWS SDK v3) | **Distribution and licensing unresolved (Q-06)** |
-| Malware scanning | ClamAV, synchronous, optional profile | Pending (Q-08) |
+| Object storage | S3-compatible store via the S3 API (AWS SDK v3); provider-neutral design | **Direction approved (Q-06 Option D). Provider selection open: Blocker** |
+| Encryption at rest | Production: volume-level (Option C). Development: object-store SSE with a development-only static key where supported, synthetic data only (Option A). V2: centralized key management (Option B) | **Approved (Q-05)** |
+| Malware scanning | ClamAV (GPLv2), synchronous, optional profile | Pending (Q-08, Q-34) |
+| Scheduled work | `@nestjs/schedule`, in-process (grant-expiry sweep, AD-16) | New, proposed |
 | Cache and queues | None in V1 | Pending confirmation (Q-23) |
 | Validation, config, logging | class-validator, zod, pino | Libraries only |
 | Upload parsing | busboy (streaming) | Library only |
 | Token validation | `jose` | Library only |
 | File type detection | `file-type` + custom ZIP/CFB checks | Library only |
-| Testing | Jest, Supertest | Approved |
+| Testing | Jest, Supertest; object-store conformance suite (T-STORE) | Approved |
 | Containers | Docker, Docker Compose, pinned tags + digests | Approved direction |
 
-## 3. Document inventory
+## 3. Document inventory and revision log
 
-| Document | Path | Status |
+| Document | Status | Changes in revision 2 |
 |---|---|---|
-| System architecture | `docs/versions/V1/design/SYSTEM_ARCHITECTURE.md` | Proposed |
-| Database design | `docs/versions/V1/design/DATABASE_DESIGN.md` | Proposed |
-| Backend design | `docs/versions/V1/design/BACKEND_DESIGN.md` | Proposed |
-| API design | `docs/versions/V1/design/API_DESIGN.md` | Proposed |
-| Authorization design | `docs/versions/V1/design/AUTHORIZATION_DESIGN.md` | Proposed — matrix needs approval |
-| Document storage design | `docs/versions/V1/design/DOCUMENT_STORAGE_DESIGN.md` | Proposed |
-| Audit and security design | `docs/versions/V1/design/AUDIT_AND_SECURITY_DESIGN.md` | Proposed |
-| Infrastructure design | `docs/versions/V1/design/INFRASTRUCTURE_DESIGN.md` | Proposed |
-| Testing strategy | `docs/versions/V1/design/TESTING_STRATEGY.md` | Proposed |
-| Traceability matrix | `docs/versions/V1/design/TRACEABILITY_MATRIX.md` | Proposed |
-| This report | `docs/versions/V1/design/IMPLEMENTATION_READINESS.md` | — |
+| SYSTEM_ARCHITECTURE.md | Revised | Provider-neutral object store; AD-16 (grant-expiry sweep); V2 ABAC note updated |
+| DATABASE_DESIGN.md | Revised | `document_access_grants`: `expires_at` and `reason` NOT NULL, `revoke_reason`, `expiry_recorded_at`, new CHECKs, partial unique index, sweep index, column-level UPDATE grant, invariant I-14; provider-neutral storage columns |
+| BACKEND_DESIGN.md | Revised | Creator-is-lead transaction; grant create, revoke, expiry sweep and member-removal transactions; `GrantExpirySweeper`; `GRANT_*` config; provider-neutral wording |
+| API_DESIGN.md | Revised | `leadUserId` removed (400 if sent); court `documentCount`; reopen needs DA + reason; member removal allowed on closed cases and revokes grants; grants need `expiresAt`, `GrantDto.state`, new error codes; still 64 endpoints |
+| AUTHORIZATION_DESIGN.md | Revised; Q-01…Q-04 **approved** | Approved matrices and clarifications; split grant permissions; Q-32 state gating; policy pseudo-code checks expiry |
+| DOCUMENT_STORAGE_DESIGN.md | Rewritten | Provider-neutral; §10 encryption decided, with limitations and approved claim wording; §13 provider selection criteria, candidates and evaluation spike |
+| AUDIT_AND_SECURITY_DESIGN.md | Revised | `document.grant_expired` (SYSTEM actor); DENIED `GRANT_EXPIRED`/`GRANT_REVOKED`; §5 encryption decided |
+| INFRASTRUCTURE_DESIGN.md | Rewritten | Generic `objectstore` services; `OBJECTSTORE_*` admin variables; `GRANT_*` variables; ClamAV licence note; all production volumes encrypted |
+| TESTING_STRATEGY.md | Revised | T-AUTHZ-22 (approved pairings), T-AUTHZ-24…26, T-CASE-01b, 13, 14, T-GRANT-01…11, §7.6 T-STORE-01…12; provider-neutral wording |
+| TRACEABILITY_MATRIX.md | Revised | New tests mapped; NFR-SEC-002 decided; DOC-006 linked to Q-33; gaps 6 and 7 added |
+| This report | Rewritten | — |
 
-**Existing documents were not modified.** No code, Prisma schema, migration, package, container or service was created.
+**Existing product documents (PRD, SCOPE, REQUIREMENTS, IMPLEMENTATION_PLAN) were not modified.** No code, Prisma schema, migration, package, container or service was created.
 
 ## 4. Requirement coverage
 
@@ -69,96 +88,107 @@ ABHILEKH V1 is a **NestJS modular monolith** behind a **Next.js BFF**:
 | IDs with an identified design location | **99 / 99** |
 | IDs with planned backend tests | **95 / 99** (NFR-UX-002 partial) |
 | IDs without backend tests | NFR-PERF-004 (needs workload, Q-29); NFR-UX-001, -003, -004 (frontend phases) |
-| IDs whose design depends on an unresolved Blocker | NFR-SEC-002 (Q-05); the authorization-matrix-dependent IDs RBAC-003…005, CASE-010, CASE-015, DOC-010…014 (Q-01…Q-04) |
+| IDs whose design depends on an unresolved Blocker | DOC-006, DOC-016, DOC-018 and NFR-SEC-004 (object-store parts) depend on the **Q-06 provider selection** |
+| IDs whose wording conflicts with an approved decision | DOC-006 names MinIO (**Q-33**) |
 
 ## 5. Findings in the existing source documentation
 
-| ID | Severity | Finding | Proposed resolution |
+| ID | Severity | Finding | Resolution |
 |---|---|---|---|
-| F-01 | Low | The PRD is tracked as `docs/product/prd.md`, but PRD §13, the user brief and the plan refer to `docs/product/PRD.md`. Windows hides the difference; Linux CI and links will break | Rename with `git mv` after approval (Q-22) |
-| F-02 | Low | IMPLEMENTATION_PLAN §2 places architecture docs in `docs/architecture/` (SYSTEM_ARCHITECTURE, DATABASE_SCHEMA, ER_DIAGRAM, API_DESIGN) and security in `docs/security/`, and lists `TECH_STACK.md`. This task specified `docs/versions/V1/design/`. CLAUDE.md, AGENTS.md and README.md (listed in the plan) do not exist | Treat `design/` as authoritative for V1 and update the plan's structure section after approval (Q-22). Technology decisions live in §2 here and SYSTEM_ARCHITECTURE §3 rather than a separate TECH_STACK.md |
-| F-03 | Medium | PRD Module 1 (V1) includes "assign participating departments", deadlines, case type and case notes. SCOPE (the V1 authority) does not list them | SCOPE governs. Excluded; see Q-02 and Q-20 |
-| F-04 | Medium | PRD Module 2 lists audio and video, multiple and resumable uploads, and malware scanning. SCOPE limits formats to PDF/DOC/DOCX/JPEG/PNG; REQUIREMENTS makes scanning a SHOULD | SCOPE governs (Q-07, Q-08) |
-| F-05 | High | The Court Authority role ("access to explicitly shared records") has no corresponding sharing requirement in V1 | Q-03 |
-| F-06 | Medium | IMPLEMENTATION_PLAN Phase 3 lists "Configure Redis", but no V1 requirement needs it | Q-23 |
-| F-07 | Medium | Case categories, priority values and case-reference format are not defined anywhere | Q-12, Q-13 |
-| F-08 | High | NFR-SEC-002 (encryption at rest, MUST) conflicts with "Advanced encryption and key management" being V2 scope; no V1 mechanism is defined | Q-05 |
-| F-09 | Medium | NFR-PERF-004 references an "agreed V1 test workload" that is not defined | Q-29 |
-| F-10 | Low | REQUIREMENTS §11 requires an "acceptance result" per requirement; this can only be filled in during implementation | Column added to the matrix during Phases 5–14 |
-| F-11 | Medium | The PRD lists "document deletion attempts" as auditable, but no requirement defines a deletion capability or retention rules | No deletion in V1; attempts audited (Q-21) |
+| F-01 | Low | The PRD is tracked as `docs/product/prd.md`, but PRD §13, the brief and the plan refer to `PRD.md` | Q-22 |
+| F-02 | Low | IMPLEMENTATION_PLAN §2 places architecture docs elsewhere and lists files that do not exist | Q-22 |
+| F-03 | Medium | PRD Module 1 includes participating departments, deadlines, case type and notes; SCOPE does not | SCOPE governs. Q-02 is now approved as individual pairings only; Q-20 |
+| F-04 | Medium | PRD Module 2 lists audio, video and resumable uploads; SCOPE limits formats | SCOPE governs (Q-07, Q-08) |
+| F-05 | High | Court Authority had no sharing requirement | **Resolved by Q-03** (RESTRICTED_VIEWER + expiring per-document grants) |
+| F-06 | Medium | The plan lists "Configure Redis" | Q-23 (AD-16 confirms no queue is needed for grant expiry) |
+| F-07 | Medium | Case categories, priorities and reference format undefined | Q-12, Q-13 |
+| F-08 | High | NFR-SEC-002 versus "key management is V2" | **Resolved by Q-05** (Option C in production) |
+| F-09 | Medium | NFR-PERF-004 workload undefined | Q-29 |
+| F-10 | Low | "Acceptance result" column can only be filled during implementation | Phases 5–14 |
+| F-11 | Medium | Deletion attempts auditable but no deletion capability defined | Q-21 |
+| **F-12** | **High** | DOC-006, SCOPE and the PRD name **"MinIO"** as the object store. Q-06 Option D rules out the MinIO community image, and the selected provider may not be MinIO | **Q-33**: the product owner to approve amending the wording to "S3-compatible object storage". Not edited without approval |
 
-## 6. Security review findings (design self-review)
+## 6. Security review findings
 
 | ID | Severity | Finding | Status |
 |---|---|---|---|
-| S-01 | Blocker | Encryption at rest has no approved mechanism | Open (Q-05) |
-| S-02 | Blocker | The MinIO community distribution may no longer receive published images or security updates (status must be verified) | Open (Q-06) |
-| S-03 | High | Access tokens remain valid ≤ 5 min after logout or compromise; mitigated by re-resolving the user each request and by the `sid` denylist. A token stolen before logout still lives ≤ 5 min | Accepted risk, pending sign-off |
-| S-04 | High | Without ClamAV (Q-08), uploaded DOC files with macros reach users as downloads | Open; recommend `SCAN_MODE=required` |
-| S-05 | High | Audit and evidence are protected from the application but not from privileged operators (DB superuser, MinIO governance bypass). This must not be overstated | Documented honestly; COMPLIANCE mode and V2 tamper evidence are options (Q-18) |
-| S-06 | Medium | Failed Keycloak logins are not in `audit_events` (Keycloak event store only) | Q-11 |
-| S-07 | Medium | In-memory rate limiting only works with a single backend instance | Accepted for V1 (AD-11) |
-| S-08 | Medium | Department Admins can see case metadata (titles may be sensitive) | Q-01 |
-| S-09 | Low | Inline PDF preview relies on browser PDF handling plus a CSP sandbox; the frontend must use PDF.js with scripting off | Frontend design item |
+| S-01 | Blocker → closed | Encryption at rest had no approved mechanism | **Resolved (Q-05).** Residual risk: volume encryption does not protect against a compromised running host, and there is no centralized key management. Documented in DOCUMENT_STORAGE_DESIGN §10; claim wording restricted |
+| S-02 | **Blocker** | The MinIO community image is unmaintained | **Direction resolved (Q-06 Option D); provider not yet selected.** Selection by the evaluation spike (DOCUMENT_STORAGE_DESIGN §13.4) |
+| S-03 | High | Access tokens remain valid ≤ 5 min after logout or compromise | Accepted risk, pending sign-off |
+| S-04 | High | Without ClamAV, macro-bearing DOC files reach users | Open (Q-08, Q-34); recommend `SCAN_MODE=required` |
+| S-05 | High | Audit and evidence are not protected from privileged operators (DB superuser, governance bypass) | Documented honestly (Q-18; V2 tamper evidence) |
+| S-06 | Medium | Failed Keycloak logins not in `audit_events` | Q-11 |
+| S-07 | Medium | In-memory rate limiting needs a single backend instance | Accepted for V1 (AD-11). AD-16 is safe across instances (`SKIP LOCKED`) |
+| S-08 | Medium | Department Admins see case metadata | **Accepted by Q-01** (metadata only, no content) |
+| S-09 | Low | Inline PDF preview needs PDF.js with scripting off | Frontend design item |
 | S-10 | Low | Swagger exposure in production | Disabled or protected (BE §15) |
-
-No design-level issue was found in: token validation, the deny-by-default mechanism, IDOR handling, storage key construction, the absence of presigned URLs, the DB role separation, or secret handling.
+| **S-11** | Medium | Expiry audit events lag up to one sweep interval (default 300 s) | Access is enforced at request time (`expires_at > now()`), so the lag affects only when the audit record appears, never access. Accepted |
+| **S-12** | Medium | Court sharing cannot start after a case is CLOSED (consequence of Q-32) | Needs confirmation (Q-32) |
+| **S-13** | Low | A candidate provider's Object Lock or policy semantics may differ from AWS S3 | Mitigated by the T-STORE conformance suite, kept in CI |
 
 ## 7. Database design review findings
 
 | ID | Severity | Finding | Status |
 |---|---|---|---|
-| D-01 | High | Several integrity features (partial unique indexes, CHECKs, deferred FK, triggers, column grants) are outside what Prisma's schema expresses. Migration drift handling must be proven before the first real migration | Spike (Q-28) at the start of Phase 2/3 |
-| D-02 | Medium | `audit_events` will be the largest table, and no volume estimate exists; partitioning is deferred | BRIN + keyset now; partition when volume is known |
-| D-03 | Medium | `department_memberships` keeps one row per user–department pair; its history lives only in `audit_events` | Accepted trade-off (DB §4.5) |
-| D-04 | Low | `cases.document_counter` row lock serializes uploads within one case (milliseconds) | Accepted |
-| D-05 | Low | UUID v4 keys have poorer index locality than UUID v7 | Accepted at V1 scale; PostgreSQL 18 `uuidv7()` is a later option |
-| D-06 | Low | "Exactly one lead" is enforced partly by the application (the DB enforces at most one) | Covered by tests T-CASE-07 |
+| D-01 | High | Integrity features beyond what Prisma's schema expresses (partial indexes with `NULLS NOT DISTINCT`, CHECKs, deferred FK, triggers, column grants) | Spike (Q-28) before the first migration |
+| D-02 | Medium | `audit_events` volume unknown | BRIN + keyset now; partition later |
+| D-03 | Medium | Department membership history only in audit | Accepted |
+| D-04 | Low | Case row lock serializes uploads within one case | Accepted |
+| D-05 | Low | UUID v4 index locality | Accepted |
+| D-06 | Low | "Exactly one lead" partly app-enforced | T-CASE-07 |
+| **D-07** | Low | `document_access_grants` now has two terminal states (revoked, expiry recorded), kept mutually exclusive by CHECK; re-grant depends on the creating transaction recording the old expiry first | Covered by T-GRANT-07, T-GRANT-08 |
 
-Entity relationships were checked:
+Entity relationships were rechecked after the grant-table changes. Every FK uses RESTRICT, there are no cascades, audit has no FKs, and no table stores binaries.
 
-- Every FK uses RESTRICT.
-- No cascading delete exists.
-- The circular `documents` ↔ `document_versions` relation is resolved by the deferred composite FK.
-- Department roles require a membership (composite FK).
-- Audit has deliberately no FKs.
-- No table stores document binaries.
+## 8. Decision register
 
-## 8. Unresolved questions (decision register)
+### 8.1 Resolved (product owner, 2026-12-03)
 
-**Blocker** = must be decided before the affected phase starts. Answering Q-01…Q-06 unblocks implementation.
+| ID | Decision | Recorded in |
+|---|---|---|
+| Q-01 | Matrices approved with clarifications: SUPER_ADMIN has no case access; DEPARTMENT_ADMIN sees metadata and manages, with no preview or download unless a member; only INVESTIGATING_OFFICER creates cases and **always** becomes lead; CONTRIBUTOR uploads and versions only own documents; REVIEWER reads, previews and downloads only | AZ §6, §7.1; API §7; TS T-CASE-01/01b, T-AUTHZ-17/18/26 |
+| Q-02 | Individual cross-department pairings only (FORENSIC_EXPERT→CONTRIBUTOR, PROSECUTOR→REVIEWER, COURT_AUTHORITY→RESTRICTED_VIEWER), re-validated on every access | AZ §6.3; TS T-AUTHZ-22/24 |
+| Q-03 | RESTRICTED_VIEWER + per-document grants naming one individual and one document; expiry mandatory; authorized investigators can revoke; creation, expiry and revocation audited; unshared documents and their metadata invisible to court users | AZ §7.1; DB §4.16; API §12; AS §2.2; TS T-GRANT, T-AUTHZ-09/25 |
+| Q-04 | State machine approved; archive only CLOSED; reopen by owning-department DEPARTMENT_ADMIN with mandatory reason → UNDER_INVESTIGATION, audited; CLOSED/archived read-only with members keeping view and download; ARCHIVED stays a flag | AZ §7.2, §8; API §7, §8; TS T-CASE-11/13/14 |
+| Q-05 | Option C in production, A in development, B in V2; limitations documented; no claim of centralized key management in V1 | ST §10; AS §5; INF |
+| Q-06 (direction) | Option D preferred; no unmaintained MinIO community image in production; no self-built MinIO; commercial AIStor may be evaluated; S3 abstraction kept; AGPLv3 only after licence review | ST §13; SA AD-05; INF |
+
+### 8.2 Open
+
+**Blocker** = must be decided before the affected phase starts.
 
 | ID | Severity | Question | Proposed answer | Blocks |
 |---|---|---|---|---|
-| Q-01 | **Blocker** | Approve the permission matrices (AUTHORIZATION_DESIGN §6.1, §7.1). Specifically: should Super Admins be denied case and document access? Should Department Admins see case metadata only, manage assignments and reopen? Should only Investigating Officers create cases (creator becomes lead)? Should Contributors version only their own documents? Should Reviewers be able to download? | As proposed | P6–P8 |
-| Q-02 | **Blocker** | Can users from other departments join a case? | Yes, per person, only as Forensic Expert (CONTRIBUTOR), Prosecutor (REVIEWER) or Court Authority (RESTRICTED_VIEWER). No department-wide participation in V1 | P7 |
-| Q-03 | **Blocker** | How does Court Authority get "explicitly shared" access in V1? | `RESTRICTED_VIEWER` case role + per-document `document_access_grants` (with optional expiry). Alternative: defer Court Authority functionality to a later release | P2 schema, P7, P8 |
-| Q-04 | **Blocker** | Case lifecycle | Transitions as in AUTHORIZATION_DESIGN §8; archive only from CLOSED; CLOSED and archived cases are read-only; reopen by the owning department's admin with a reason | P7 |
-| Q-05 | **Blocker** | Encryption-at-rest mechanism for NFR-SEC-002 | Production: encrypted volumes for PostgreSQL and MinIO + encrypted backups. Dev: MinIO SSE with a static key. KES/KMS in V2 | P3, release |
-| Q-06 | **Blocker** | MinIO distribution and licensing | Verify the current status. Choose a pinned last community image (risk accepted), a source build, a commercial edition, or an alternative S3-compatible store with Object Lock | P3 |
-| Q-07 | High | Maximum upload size; accept legacy `.doc`? | 100 MiB; accept DOC (required by SCOPE), always served as an attachment | P8 |
-| Q-08 | High | Include ClamAV scanning (DOC-020, SHOULD)? | Yes, `SCAN_MODE=required` outside local dev, fail closed | P3, P8 |
-| Q-09 | High | Preview scope (DOC-011) | Inline preview for PDF, JPEG and PNG only; DOC/DOCX download only (no conversion service in V1) | P8 |
-| Q-10 | High | Frontend token handling | Next.js BFF, confidential client, tokens server-side only | Frontend phases (not backend) |
-| Q-15 | High | Audit read access | AUDITOR only (platform-scoped); Super Admins and Department Admins cannot read audit records in V1 | P9 |
-| Q-16 | High | Initial credential setup for provisioned users | Keycloak "execute actions" email (requires SMTP); fallback: admin-set temporary password + forced change | P5 |
-| Q-18 | High | Object Lock mode and retention period for evidence | GOVERNANCE mode; retention period set by legal/records policy (e.g. 10 years, needs confirmation). COMPLIANCE mode is irreversible, so not recommended without legal advice | P3 |
-| Q-11 | Medium | Authentication audit approach; successful metadata reads not audited | Observed-session login and explicit logout in `audit_events`; failed logins in Keycloak events; metadata reads not audited | P5 |
-| Q-12 | Medium | Case reference format | `<DEPTCODE>-<YYYY>-<NNNNNN>`, per department per calendar year (Asia/Kolkata), gap-free | P7 |
-| Q-13 | Medium | Case category list and priority values | Provide the official list; priorities LOW/MEDIUM/HIGH/CRITICAL | P7 seed |
-| Q-14 | Medium | Duplicate files | Warn, don't block; same-case scope | P8 |
-| Q-17 | Medium | More than one active department membership per user? | Allowed by the schema; recommend allowing it (needed for cross-role staff) | P6 |
-| Q-21 | Medium | Document deletion | None in V1; archive and restore only; mistaken uploads are archived with a reason | P8 |
-| Q-23 | Medium | Confirm no Redis/BullMQ in V1 (the plan lists Redis) | Confirm. Add when async jobs or multiple instances are needed | P3 |
-| Q-25 | Medium | Backup RPO/RTO, reconciliation schedule | Daily dumps + WAL archiving; daily reconciliation; RPO/RTO set by operations | P10 |
-| Q-26 | Medium | Production deployment target and TLS topology | Single host or VM with Compose behind a TLS reverse proxy; separate Keycloak DB instance | P14 |
-| Q-27 | Medium | Keycloak self-service | Users manage only their password and OTP; profile and email are admin-managed | P3 |
-| Q-28 | Medium | Prisma major version and the SQL-feature drift spike | Latest stable major at Phase 3; spike before the first migration | P2/P3 |
-| Q-29 | Medium | V1 performance workload (NFR-PERF-004) | Product owner to define, e.g. concurrent users, case and document volumes, file-size mix | P10 |
-| Q-19 | Low | Per-case document number displayed to users | Yes, as designed | — |
-| Q-20 | Low | Case deadline / target date field (PRD yes, SCOPE no) | Exclude from V1 | — |
-| Q-22 | Low | Rename `prd.md` → `PRD.md`; update the plan's doc paths | Yes, as a separate docs commit | — |
-| Q-24 | Low | Sequence deviation: audit writer and authorization core built earlier than plan Phases 6 and 9 | Approve (§10) | — |
+| Q-06 (selection) | **Blocker** | Which S3-compatible provider? | **Approve the time-boxed evaluation spike** (ST §13.4). It shortlists 2–3 candidates by desk review, runs T-STORE-01…12, records results in `OBJECT_STORE_EVALUATION.md` and recommends one provider for approval. The spike runs containers locally, so it needs explicit go-ahead | P3 (object store), P8 |
+| **Q-33** | **High** | Amend "MinIO" in DOC-006, SCOPE and the PRD to "S3-compatible object storage" | Approve the wording change as a separate docs commit; no requirement meaning changes otherwise | Requirement consistency; before P8 acceptance |
+| Q-26 | **High** (raised from Medium) | Production deployment target, TLS topology **and data-residency rules** | Single host or VM with Compose behind a TLS reverse proxy. Data residency now decides whether managed S3 is a candidate for Q-06 | Q-06 shortlist, P14 |
+| Q-07 | High | Maximum upload size; accept `.doc`? | 100 MiB; accept DOC, attachment only | P8 |
+| Q-08 | High | Include ClamAV scanning? | Yes, `SCAN_MODE=required` outside local dev | P3, P8 |
+| Q-09 | High | Preview scope | PDF, JPEG, PNG inline only | P8 |
+| Q-10 | High | Frontend token handling | Next.js BFF, tokens server-side | Frontend |
+| Q-15 | High | Audit read access | AUDITOR only | P9 |
+| Q-16 | High | Initial credential setup | Keycloak execute-actions email; fallback temporary password | P5 |
+| Q-18 | High | Object Lock mode and retention | GOVERNANCE; retention by records policy | P3 |
+| **Q-30** | Medium | Who may revoke court grants ("authorized investigators")? | LEAD_INVESTIGATOR and INVESTIGATOR revoke; only LEAD creates | P8 |
+| **Q-31** | Medium | Maximum grant duration and renewal | ≤ 90 days (`GRANT_MAX_DAYS`), minimum lead time 1 h; renewal = new grant after the old one ends; no extension endpoint | P8 |
+| **Q-32** | Medium | Closed/archived cases: allow access-reducing actions (remove member, revoke grant) and block access-expanding ones (add member, create grant)? | Yes. Consequence: court sharing must happen before closure, or the case is reopened (S-12) | P7, P8 |
+| **Q-34** | Medium | Accept ClamAV under GPLv2 (separate process, no linking)? | Accept | P3 (if Q-08 = yes) |
+| **Q-35** | Medium | Grant scope: whole document (all versions, including new ones) or pinned to one version? | Whole document | P8 |
+| Q-11 | Medium | Authentication audit approach | As proposed | P5 |
+| Q-12 | Medium | Case reference format | `<DEPTCODE>-<YYYY>-<NNNNNN>` | P7 |
+| Q-13 | Medium | Case categories and priorities | Product owner to provide list | P7 seed |
+| Q-14 | Medium | Duplicate files | Warn, same-case | P8 |
+| Q-17 | Medium | Multiple department memberships | Allow | P6 |
+| Q-21 | Medium | Document deletion | None in V1 | P8 |
+| Q-23 | Medium | No Redis/BullMQ in V1 | Confirm | P3 |
+| Q-25 | Medium | Backup RPO/RTO | Set by operations | P10 |
+| Q-27 | Medium | Keycloak self-service | Password and OTP only | P3 |
+| Q-28 | Medium | Prisma version and drift spike | Spike before first migration | P2/P3 |
+| Q-29 | Medium | Performance workload | Product owner to define | P10 |
+| Q-19 | Low | Display per-case document number | Yes | — |
+| Q-20 | Low | Case deadline field | Exclude | — |
+| Q-22 | Low | Rename `prd.md`; update plan paths | Yes, separate commit | — |
+| Q-24 | Low | Audit writer and authorization core built earlier | Approve (§10) | — |
 
 ## 9. Assumptions requiring approval
 
@@ -174,51 +204,66 @@ Each is labelled [ASSUMPTION] where it appears:
 - Audit query window ≤ 93 days per request.
 - DB connection pool 10.
 - `designation` and `service_number` as user profile fields (AUTH-008).
-- Resource limits for the 16 GB dev machine.
+- Resource limits for the 16 GB dev machine (about 3 GiB without ClamAV, about 5 GiB with it; the object-store share depends on the selected provider).
+- **New:** grant-expiry sweep interval 300 s (`GRANT_EXPIRY_SWEEP_SECONDS`), batch size 100.
+- **New:** grant minimum lead time 1 h; maximum 90 days (Q-31).
+- **New:** `@nestjs/schedule` for the in-process sweep; no external scheduler.
+- **New:** development data is **synthetic only**; real case data never enters development environments, because development encryption (Q-05 Option A) uses a static key and offers no real protection.
 
 ## 10. Recommended implementation sequence
 
-Aligned with IMPLEMENTATION_PLAN, with two justified deviations: the audit writer and authorization core come earlier, because every module depends on them.
-
 | Step | Plan phase | Work | Gate |
 |---|---|---|---|
-| 0 | — | Answer Q-01…Q-06 (+ Highs relevant to the next phase); update design docs; approve | **This review** |
-| 1 | P3 | Q-06 resolution → Compose (postgres + roles init, keycloak + realm import, minio + init, optional clamav), `.env.example`, health checks | All services healthy; Object Lock verified |
-| 2 | P2/P3 | **Prisma spike (Q-28)**, then the Prisma schema + baseline migration (identity, org, audit tables), SQL hardening, reference seed, DB tests T-DB-01…05 | Grants and triggers proven |
-| 3 | P4 | Nest foundation: config, logging, problem errors, validation, request context, Prisma/transaction runner, health, Swagger, **audit writer**, route-coverage test skeleton | Foundation tests green |
-| 4 | P5 | Auth: JWT guard, actor resolver, `/me`, logout, `auth_sessions`, Keycloak admin adapter, provisioning saga, bootstrap CLI | T-AUTH suite green |
-| 5 | P6 | Authorization core (matrix, guards, policies), departments, memberships, roles, categories | T-AUTHZ admin portion + T-DEPT green |
-| 6 | P7 | Migration 2 (cases); case service, members, lead, lifecycle, history, search | T-CASE + case T-AUTHZ green |
-| 7 | P8 | Migration 3 (documents); storage adapter, inspection, scanner, upload/version pipeline, content streaming, grants (Q-03), reconciliation script | T-DOC + T-FAIL-01…05 green |
-| 8 | P9 | Audit query API, access history, flood control, log-redaction tests | T-AUD green |
-| 9 | P10 | Full negative sweep, failure suite, performance (after Q-29), restore drill, security scans, API contract | All MUST backend tests green |
-| 10 | P11–P14 | Frontend design → frontend → E2E → release | Per plan |
+| 0 | — | Product owner approves this revised design and answers Q-30…Q-35 and Q-26 | **This review** |
+| 1 | — | **Object-store evaluation spike** (needs explicit approval; runs candidate containers locally): desk review → shortlist → T-STORE-01…12 → `OBJECT_STORE_EVALUATION.md` → recommendation | Product owner selects provider → **Q-06 closed** |
+| 2 | P3 | Compose (postgres + roles init, keycloak + realm import, selected object store + init, optional clamav), `.env.example`, health checks | All services healthy; T-STORE suite green in CI |
+| 3 | P2/P3 | Prisma spike (Q-28), then schema + baseline migration, SQL hardening, reference seed, T-DB-01…05 | Grants and triggers proven |
+| 4 | P4 | Nest foundation incl. audit writer, transaction runner, `@nestjs/schedule` wiring | Foundation tests green |
+| 5 | P5 | Auth: JWT guard, actor resolver, `/me`, logout, Keycloak admin adapter, provisioning saga | T-AUTH green |
+| 6 | P6 | Authorization core, departments, memberships, roles, categories | T-AUTHZ admin + T-DEPT green |
+| 7 | P7 | Cases: creator-is-lead, members with approved pairings, lifecycle incl. Q-32 gating | T-CASE + case T-AUTHZ green |
+| 8 | P8 | Documents: storage adapter, upload/version pipeline, streaming, grants + expiry sweep, reconciliation | T-DOC, T-GRANT, T-FAIL-01…05 green |
+| 9 | P9 | Audit query API, access history, log-redaction tests | T-AUD green |
+| 10 | P10 | Negative sweep, failure suite, performance (after Q-29), restore drill, security scans | All MUST backend tests green |
+| 11 | P11–P14 | Frontend → E2E → release (production volume encryption verified on the release checklist) | Per plan |
 
-## 11. Final review gate results
+**Optional partial start (only if the product owner wants it):** steps 3–7 do not touch the object store and could proceed in parallel with step 1, provided the Compose stack initially runs without the object-store service. This report does **not** recommend starting them until the revised design is approved; the choice is the product owner's.
+
+## 11. Consistency check (revision 2)
 
 | Check | Result |
 |---|---|
-| All design documents re-read for consistency | Done. Fixed: the Department Admin document-content outcome (403, not 404) aligned between AUTHORIZATION_DESIGN §7.3 and TESTING T-AUTHZ-10; the implicit `self:*`, `reference:read` and `document:delete-attempt` permissions defined; the upload transaction lock changed from `FOR SHARE` to `FOR UPDATE` to avoid an upgrade deadlock; the MinIO app policy given the Object Lock configuration read used by the startup check |
-| Checked against PRD, SCOPE, REQUIREMENTS | Done (§5 findings F-01…F-11) |
-| Contradictions between design documents | None remaining. Q-ID references are consistent across all files |
-| Entity relationships and authorization boundaries | Checked (§7; AUTHORIZATION_DESIGN §11) |
-| Storage/PostgreSQL consistency | Addressed (DOCUMENT_STORAGE_DESIGN §4, §8, §11) |
-| Original evidence preservation | Explicit (DOCUMENT_STORAGE_DESIGN §12; DATABASE_DESIGN I-9…I-13) |
-| V2–V7 features kept out of V1 | Confirmed: no blockchain, OCR/AI/RAG, collaboration, legal hold, workflow or integration components. Extension points only (SYSTEM_ARCHITECTURE §13) |
-| Requirement design and test coverage | 99/99 designed; 95/99 with planned backend tests; gaps listed (§4) |
+| "MinIO" remaining in design docs | Only in historical or decision context: AD-05 (excluded image), ST §13 (excluded candidates), INF (not used), TRACEABILITY DOC-006 and gap 6 (Q-33). No component, service, variable or test refers to MinIO |
+| Q-03 "if accepted" / "optional expiry" wording | Removed everywhere; expiry mandatory in AZ, DB, API, BE, TS |
+| `leadUserId` | API §7 rejects it in the create body (400); it remains only as a list filter for the lead; TS T-CASE-01b; AZ §7.1 states creator-is-lead; BE §9 transaction updated |
+| Grant permissions | `document.grant:create` / `:revoke` / `:read` consistent across AZ §7.1, API §12, TS T-GRANT-04/05 |
+| Grant error codes | `EXPIRY_REQUIRED` (400), `EXPIRY_OUT_OF_RANGE`, `GRANTEE_NOT_RESTRICTED_VIEWER` (422), `GRANT_ALREADY_ACTIVE`, `GRANT_ALREADY_REVOKED`, `GRANT_ALREADY_EXPIRED` (409) aligned between API §12, BE §9 and TS |
+| Grant audit actions | `document.grant_create`, `document.grant_revoke`, `document.grant_expired` (SYSTEM) aligned between AS §2.2, BE §9, API §12, TS |
+| Closed-case gating (Q-32) | AZ §7.2, API §7/§8/§12, BE §9, TS T-CASE-13 consistent |
+| Encryption claim wording | Identical in ST §10 and AS §5; no doc claims centralized key management in V1 |
+| Audit immutability claim | Unchanged: "not cryptographically tamper-evident or immutable" (AS header) |
+| New Q-IDs | Q-30…Q-35 defined here; referenced consistently in AZ, API, DB, BE, INF, TS, TRACEABILITY |
+| Requirement docs edited | None (PRD, SCOPE, REQUIREMENTS unchanged; Q-33 pending) |
 
 ## 12. Readiness status
 
 | Area | Status |
 |---|---|
-| Architecture (modules, flows, boundaries) | ✅ Ready, pending approval |
-| Database model | ✅ Ready, pending approval; ⚠️ Q-03 changes one table and one enum value; Q-28 spike required |
+| Architecture | ✅ Ready, pending approval of revision 2 |
+| Database model | ✅ Ready, pending approval; Q-28 spike required; Q-35 may change one CHECK/column if "pinned version" is chosen |
 | Backend design | ✅ Ready, pending approval |
-| API contract | ✅ Ready, pending approval; ⚠️ depends on Q-01…Q-04 for permission tags |
-| Authorization | ❌ **Blocked** on Q-01, Q-02, Q-03, Q-04 (product decisions) |
-| Storage and integrity | ⚠️ Ready except Q-06 (store distribution), Q-18 (retention) |
-| Security | ❌ **Blocked** on Q-05 (NFR-SEC-002) |
-| Infrastructure | ❌ **Blocked** on Q-06 (image source) |
-| Testing strategy | ✅ Ready, pending approval |
+| API contract | ✅ Ready, pending approval (64 endpoints) |
+| Authorization | ✅ **Approved** (Q-01…Q-04); Q-30, Q-32, Q-35 confirm interpretations |
+| Storage and integrity | ❌ **Blocked** on the Q-06 provider selection; Q-18 retention open |
+| Security | ✅ Q-05 resolved; S-04 depends on Q-08 |
+| Infrastructure | ❌ **Blocked** on the Q-06 provider selection (object-store image); Q-26 raised to High |
+| Testing strategy | ✅ Ready, pending approval; T-STORE suite defines the provider acceptance bar |
+| Requirement wording | ⚠️ Q-33 (High) — DOC-006 names MinIO |
 
-**Overall: NOT READY.** Remaining blockers: **Q-01, Q-02, Q-03, Q-04, Q-05, Q-06.** After they are answered and the Highs needed for each phase are settled (Q-07, Q-08, Q-09, Q-15, Q-16, Q-18 before their phases; Q-10 before the frontend), the documents need only small edits, and implementation can begin at Step 1 of §10.
+**Overall: NOT READY.**
+
+- **Remaining blocker:** the **Q-06 provider selection**. The next action is approval to run the evaluation spike (§10 Step 1).
+- **High items to settle before the phases they affect:** Q-33, Q-26, Q-07, Q-08, Q-09, Q-15, Q-16, Q-18 (and Q-10 before the frontend).
+- **Medium items from the approved decisions:** Q-30, Q-31, Q-32, Q-34, Q-35. Each has a proposed answer that the design already implements; a different answer needs only local edits.
+
+Implementation begins only after the product owner approves this revised design and Q-06 is closed (or the partial start in §10 is explicitly approved).

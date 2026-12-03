@@ -1,6 +1,6 @@
 # ABHILEKH V1 — Database Design
 
-**Status:** PROPOSED — awaiting approval. This document is the design. The Prisma schema and migrations are written only after approval (IMPLEMENTATION_PLAN Phase 2 gate).
+**Status:** PROPOSED (revised 2026-12-03 after the Q-01…Q-06 decisions) — awaiting approval of the revision. This document is the design. The Prisma schema and migrations are written only after approval (IMPLEMENTATION_PLAN Phase 2 gate).
 **DBMS:** PostgreSQL 17 (exact patch pinned in INFRASTRUCTURE_DESIGN §2). Version 15 or later is required for `UNIQUE NULLS NOT DISTINCT`.
 **Toolkit:** Prisma ORM and Prisma Migrate (see §6 for what Prisma cannot express).
 
@@ -42,7 +42,7 @@
 | 12 | `document_categories` | Reference data | Mandatory (seeded) |
 | 13 | `documents` | Document vault | Mandatory |
 | 14 | `document_versions` | Document vault, storage references, hashes | Mandatory |
-| 15 | `document_access_grants` | Document-level sharing | **Conditional on Q-03** |
+| 15 | `document_access_grants` | Document-level court sharing | Mandatory (Q-03 approved) |
 | 16 | `audit_events` | Audit | Mandatory |
 
 **How this maps to IMPLEMENTATION_PLAN Phase 2 entity list:**
@@ -84,7 +84,7 @@ erDiagram
     DOCUMENTS ||--|{ DOCUMENT_VERSIONS : "version history"
     DOCUMENTS ||--|| DOCUMENT_VERSIONS : "current version"
     USERS ||--o{ DOCUMENT_VERSIONS : uploads
-    DOCUMENTS ||--o{ DOCUMENT_ACCESS_GRANTS : "explicitly shared (Q-03)"
+    DOCUMENTS ||--o{ DOCUMENT_ACCESS_GRANTS : "explicitly shared, expiring"
     USERS ||--o{ DOCUMENT_ACCESS_GRANTS : grantee
 
     USERS {
@@ -175,7 +175,7 @@ erDiagram
     }
 ```
 
-`AUDIT_EVENTS` deliberately has **no foreign keys** (§4.16).
+`AUDIT_EVENTS` deliberately has **no foreign keys** (§4.17).
 
 ## 4. Entity specifications
 
@@ -191,7 +191,7 @@ Notation: **PK** primary key, **FK** foreign key (always `ON DELETE RESTRICT`), 
 | `role_scope` | `PLATFORM`, `DEPARTMENT` |
 | `case_status` | `NEW`, `UNDER_INVESTIGATION`, `UNDER_REVIEW`, `PENDING`, `CLOSED` (PRD Module 1) |
 | `case_priority` | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` — **[ASSUMPTION] Q-13**. Declaration order is the sort order |
-| `case_role` | `LEAD_INVESTIGATOR`, `INVESTIGATOR`, `CONTRIBUTOR`, `REVIEWER`, `RESTRICTED_VIEWER` (the last only if Q-03 is accepted) |
+| `case_role` | `LEAD_INVESTIGATOR`, `INVESTIGATOR`, `CONTRIBUTOR`, `REVIEWER`, `RESTRICTED_VIEWER` (court users; Q-03 approved) |
 | `document_status` | `ACTIVE`, `ARCHIVED` |
 | `scan_status` | `NOT_SCANNED`, `CLEAN` (synchronous scanning: infected files are never stored. [FUTURE] `PENDING` and `INFECTED` for asynchronous scanning) |
 | `actor_type` | `USER`, `SYSTEM`, `ANONYMOUS` |
@@ -487,7 +487,7 @@ IX:
 
 ### 4.15 `document_versions`
 
-**Purpose:** one immutable record per stored file. It holds the MinIO storage reference and the integrity hash (DOC-015, DOC-016, DOC-019). **Version 1 is the original upload and is preserved forever.**
+**Purpose:** one immutable record per stored file. It holds the object-store reference (S3-compatible store, provider per Q-06) and the integrity hash (DOC-015, DOC-016, DOC-019). **Version 1 is the original upload and is preserved forever.**
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
@@ -496,7 +496,7 @@ IX:
 | version_number | integer | NN | — | CK `>= 1`. UQ `(document_id, version_number)` |
 | storage_bucket | varchar(63) | NN | — | The evidence bucket name |
 | storage_key | varchar(512) | NN | — | UQ `(storage_bucket, storage_key)`. Format in DOCUMENT_STORAGE_DESIGN §5. Contains only UUIDs |
-| storage_object_version_id | varchar(255) | NULL | — | MinIO object version ID returned by the copy (bucket versioning) |
+| storage_object_version_id | varchar(255) | NULL | — | The object store's version ID returned by the copy (bucket versioning). NULL is permitted only if the chosen provider does not return one; the provider evaluation requires it (DOCUMENT_STORAGE_DESIGN §13) |
 | original_filename | varchar(255) | NN | — | Sanitized for display (NFC, control characters stripped). **Never used as a path** |
 | file_extension | varchar(10) | NN | — | Lowercase, from the allow-list. CK `file_extension ~ '^[a-z0-9]{1,10}$'` |
 | declared_mime_type | varchar(127) | NULL | — | What the client sent (informational only) |
@@ -516,9 +516,9 @@ IX `(sha256)` (duplicate detection, DOC-019), `(uploaded_by, uploaded_at DESC)`.
 **Immutability:** the app role has INSERT and SELECT only, and the trigger `document_versions_immutable` rejects every UPDATE and DELETE. A new version is always a new row with a new storage key (DOC-016). The current version changes only through `documents.current_version_id`.
 **V2 extension:** integrity anchoring adds a separate table referencing `document_versions(id)` and copying `sha256`. No change to this table is needed.
 
-### 4.16 `document_access_grants` (conditional on Q-03)
+### 4.16 `document_access_grants` (Q-03 — APPROVED)
 
-**Purpose:** explicit per-document sharing to a `RESTRICTED_VIEWER` case member (Court Authority: "access to explicitly shared records", SCOPE §3).
+**Purpose:** explicit, individual, time-limited sharing of **one specific document** with **one individual** `RESTRICTED_VIEWER` case member (Court Authority: "access to explicitly shared records", SCOPE §3). Rules: AUTHORIZATION_DESIGN §7.1.
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
@@ -527,13 +527,21 @@ IX `(sha256)` (duplicate detection, DOC-019), `(uploaded_by, uploaded_at DESC)`.
 | grantee_user_id | uuid | NN | — | FK → users |
 | granted_by | uuid | NN | — | FK → users |
 | granted_at | timestamptz(3) | NN | now() | |
-| expires_at | timestamptz(3) | NULL | — | CK `expires_at IS NULL OR expires_at > granted_at` |
+| expires_at | timestamptz(3) | **NN** | — | **Mandatory (approved Q-03).** CK `expires_at > granted_at`. The maximum duration (Q-31) is enforced by the application from configuration (`GRANT_MAX_DAYS`), not by a CHECK, so it can change without a migration |
+| reason | varchar(500) | NN | — | Why the document is shared (e.g. court order reference) |
 | revoked_at | timestamptz(3) | NULL | — | |
 | revoked_by | uuid | NULL | — | FK → users. CK `(revoked_at IS NULL) = (revoked_by IS NULL)` |
-| reason | varchar(500) | NULL | — | |
+| revoke_reason | varchar(500) | NULL | — | `MEMBER_REMOVED` when the system revokes it as part of removing the member |
+| expiry_recorded_at | timestamptz(3) | NULL | — | Set by the expiry sweep (or by a new grant on the same pair) when `document.grant_expired` has been audited. CK `expiry_recorded_at IS NULL OR expiry_recorded_at >= expires_at`. CK `revoked_at IS NULL OR expiry_recorded_at IS NULL` (a grant ends exactly once) |
 
-Partial UQ `(document_id, grantee_user_id) WHERE revoked_at IS NULL`. IX `(grantee_user_id) WHERE revoked_at IS NULL`.
-**Deletion:** never. Revocation closes the row.
+Indexes and uniqueness:
+
+- Partial UQ `(document_id, grantee_user_id) WHERE revoked_at IS NULL AND expiry_recorded_at IS NULL`: at most one open grant per document and user. An expired grant whose expiry has not yet been recorded still blocks a new grant. The create-grant transaction therefore first records the old grant's expiry, with its audit event, before inserting the new one.
+- IX `(grantee_user_id) WHERE revoked_at IS NULL AND expiry_recorded_at IS NULL` (access checks).
+- IX `(expires_at) WHERE revoked_at IS NULL AND expiry_recorded_at IS NULL` (the sweep).
+
+**Grants to the app role:** `SELECT`, `INSERT`, and `UPDATE` only on the columns `revoked_at`, `revoked_by`, `revoke_reason` and `expiry_recorded_at` (column-level grant). The grantee, document, period and reason can never change.
+**Deletion:** never. A grant ends by revocation or recorded expiry. **Enforcement does not depend on the sweep:** every access checks `expires_at > now()` directly.
 
 ### 4.17 `audit_events`
 
@@ -592,6 +600,7 @@ IX:
 | I-11 | Versions, case events and audit events are never modified | Grants + triggers |
 | I-12 | No row is ever hard-deleted by the application | No DELETE grant to `abhilekh_app` |
 | I-13 | Storage key is unique and never reused | Unique `(bucket, key)` + UUID-based keys |
+| I-14 | Every court grant has an expiry; at most one open grant per document and user; a grant ends exactly once | NOT NULL + CHECKs + partial unique |
 
 ## 6. Prisma mapping notes
 
@@ -646,4 +655,4 @@ The lead investigator is deliberately **not** denormalized onto `cases` (see §4
 
 ## 10. V1 vs. future scope
 
-Everything in §4 is V1, except that `document_access_grants` and the `RESTRICTED_VIEWER` case role depend on Q-03, and `auth_sessions` depends on Q-11. No table exists for blockchain records, OCR text, entities, annotations, tasks, legal holds, workflows or inter-department exchange. Those come with their releases, as new tables that reference the V1 keys listed in SYSTEM_ARCHITECTURE §13.
+Everything in §4 is V1 (`document_access_grants` and `RESTRICTED_VIEWER` confirmed by Q-03); only `auth_sessions` still depends on an open decision (Q-11). No table exists for blockchain records, OCR text, entities, annotations, tasks, legal holds, workflows or inter-department exchange. Those come with their releases, as new tables that reference the V1 keys listed in SYSTEM_ARCHITECTURE §13.

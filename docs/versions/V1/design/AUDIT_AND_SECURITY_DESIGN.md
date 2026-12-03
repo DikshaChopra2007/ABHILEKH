@@ -1,6 +1,6 @@
 # ABHILEKH V1 — Audit and Security Design
 
-**Status:** PROPOSED — awaiting approval.
+**Status:** REVISED 2026-12-03 after approval of Q-01–Q-06 — awaiting approval of the revised design.
 **Honesty statement (PRD §5.3):** V1 audit records are stored in an append-only PostgreSQL table, protected against modification by the application and by ordinary users. **They are not cryptographically tamper-evident or immutable.** A database superuser or operator can alter them. Tamper evidence (hash chaining, external anchoring or WORM export) is planned for V2.
 
 ---
@@ -17,7 +17,7 @@ Each event is one row in `audit_events` (DATABASE_DESIGN §4.17):
 
 | Element | Columns | Notes |
 |---|---|---|
-| **Actor** | `actor_type`, `actor_user_id`, `actor_subject`, `actor_username`, `session_id` | `ANONYMOUS` for requests with no valid token. `SYSTEM` for scripts and jobs |
+| **Actor** | `actor_type`, `actor_user_id`, `actor_subject`, `actor_username`, `session_id` | `ANONYMOUS` for requests with no valid token. `SYSTEM` for scripts and jobs, including the grant-expiry sweep (AD-16) |
 | **Action** | `action` | Dotted code from the catalogue in §2.2 |
 | **Resource** | `resource_type`, `resource_id`, plus `department_id`, `case_id`, `document_id`, `document_version_id` | Context columns make the trail searchable by case or document |
 | **Timestamp** | `occurred_at` | Set by the database clock only (AUD-003) |
@@ -37,7 +37,7 @@ Each event is one row in `audit_events` (DATABASE_DESIGN §4.17):
 | Case assignments (CASE-011) | `case.member_add`, `case.member_role_change`, `case.member_remove`, `case.lead_assign` | S / D |
 | Documents | `document.upload`, `document.version_create`, `document.metadata_update`, `document.archive`, `document.restore`, `document.read` (**DENIED only**), `document.delete_attempt` (always DENIED) | S / F / D |
 | Document access (AUD-005) | `document.preview`, `document.download` | S / D (fail closed) |
-| Sharing (Q-03) | `document.grant_create`, `document.grant_revoke` | S / D |
+| Sharing (Q-03, approved) | `document.grant_create` (records grantee, document, `expires_at`, reason), `document.grant_revoke` (records revoker and reason; `MEMBER_REMOVED` when caused by member removal), `document.grant_expired` (actor `SYSTEM`, written by the sweep or by grant creation). Access attempts with an expired or revoked grant are audited as `document.preview`/`document.download` DENIED with `reasonCode` `GRANT_EXPIRED` or `GRANT_REVOKED` | S / D |
 | Audit | `audit.query`, `audit.read` | S / D |
 | Operations | `storage.reconciliation_run`, `system.bootstrap_super_admin`, `system.seed_reference_data` | S / F |
 
@@ -64,7 +64,7 @@ Keycloak performs login, so the backend cannot observe password or OTP failures.
 
 - **Never recorded** (in audit metadata or application logs):
   - access, refresh or ID tokens; `Authorization` and `Cookie` headers
-  - passwords, OTPs, client secrets, MinIO keys
+  - passwords, OTPs, client secrets, object-store access keys
   - document bytes or extracted text
   - full request bodies; query strings of content URLs
 - **Metadata allow-list per action** (enforced by `MetadataSanitizer`), for example:
@@ -102,8 +102,8 @@ Keycloak performs login, so the backend cannot observe password or OTP failures.
 | Keycloak DB password, Keycloak admin bootstrap password | keycloak | Env / Docker secret; the bootstrap admin is replaced by a named admin after setup |
 | `abhilekh-web` client secret | frontend BFF | Env / secret |
 | `abhilekh-backend-admin` client secret | backend | Env / secret |
-| MinIO `abhilekh-app` keys | backend | Env / secret |
-| MinIO root, ops and backup keys | init container, operators | Not in the backend environment |
+| Object-store `abhilekh-app` access keys | backend | Env / secret |
+| Object-store root/admin, ops and backup keys | init container, operators | Not in the backend environment |
 | Cursor HMAC key | backend | Env / secret (≥ 32 random bytes) |
 
 Rules:
@@ -116,13 +116,15 @@ Rules:
 
 ## 4. TLS (NFR-SEC-001)
 
-- **Production:** HTTPS only at the reverse proxy (TLS 1.2+, preferably 1.3), with HSTS (`max-age` ≥ 6 months, after verification). Internal hops (backend → PostgreSQL, MinIO and Keycloak) use TLS when they cross a host boundary. On a single host with an isolated Docker network, internal TLS is recommended but may be waived by documented decision (Q-26).
+- **Production:** HTTPS only at the reverse proxy (TLS 1.2+, preferably 1.3), with HSTS (`max-age` ≥ 6 months, after verification). Internal hops (backend → PostgreSQL, the object store and Keycloak) use TLS when they cross a host boundary. On a single host with an isolated Docker network, internal TLS is recommended but may be waived by documented decision (Q-26).
 - Keycloak runs in production mode with `hostname` configured and HTTPS. The issuer URL in tokens must be the public HTTPS URL.
 - **Development:** plain HTTP on `localhost` only, never exposed to other machines (ports bound to 127.0.0.1).
 
 ## 5. Encryption at rest (NFR-SEC-002)
 
-See DOCUMENT_STORAGE_DESIGN §10 and **Q-05**. PostgreSQL has no built-in transparent data encryption, so database encryption at rest is provided at the volume level. Backups are encrypted separately. Until Q-05 is decided, NFR-SEC-002 is **not satisfiable** and is recorded as a Blocker.
+**Q-05 decided (2026-12-03):** Option C in production (volume-level encryption of every volume holding PostgreSQL data, object-store data, the Docker data root and backups), Option A in development (object-store server-side encryption with a development-only static key where the provider supports it; synthetic data only), Option B (centralized key management) planned for V2. PostgreSQL has no built-in transparent data encryption, so database encryption at rest is provided at the volume level. Backups are encrypted separately.
+
+The limitations of volume-level encryption are listed precisely in DOCUMENT_STORAGE_DESIGN §10: it protects against loss or theft of disks and snapshots only, not against anyone or anything that can read the mounted filesystem (a compromised host, root user, the database or object-store process, or the application credential). V1 has **no centralized production key management**. The only approved claim wording is: "Stored documents and database files are encrypted at rest at the volume level in production. Centralized key management is planned for V2."
 
 ## 6. Input validation (API-002)
 
