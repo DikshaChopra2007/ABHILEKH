@@ -1,0 +1,192 @@
+# ABHILEKH V1 — Audit and Security Design
+
+**Status:** PROPOSED — awaiting approval.
+**Honesty statement (PRD §5.3):** V1 audit records are stored in an append-only PostgreSQL table, protected against modification by the application and by ordinary users. **They are not cryptographically tamper-evident or immutable.** A database superuser or operator can alter them. Tamper evidence (hash chaining, external anchoring or WORM export) is planned for V2.
+
+---
+
+## 1. Scope
+
+Requirements: AUD-001…AUD-009, RBAC-008, NFR-SEC-001…006, API-002, API-007, DOC-005, DOC-020, NFR-REL-004, plus PRD §6.1 security NFRs that V1 must lay the foundation for (rate limiting, input validation, monitoring).
+
+## 2. Audit design
+
+### 2.1 Event structure
+
+Each event is one row in `audit_events` (DATABASE_DESIGN §4.17):
+
+| Element | Columns | Notes |
+|---|---|---|
+| **Actor** | `actor_type`, `actor_user_id`, `actor_subject`, `actor_username`, `session_id` | `ANONYMOUS` for requests with no valid token. `SYSTEM` for scripts and jobs |
+| **Action** | `action` | Dotted code from the catalogue in §2.2 |
+| **Resource** | `resource_type`, `resource_id`, plus `department_id`, `case_id`, `document_id`, `document_version_id` | Context columns make the trail searchable by case or document |
+| **Timestamp** | `occurred_at` | Set by the database clock only (AUD-003) |
+| **Outcome** | `outcome`, `reason_code` | `SUCCESS`, `FAILURE` (error after authorization), `DENIED` (authorization or authentication refusal) |
+| **Context** | `request_id`, `ip_address`, `user_agent`, `http_method`, `route`, `metadata` | `metadata` is allow-listed per action (§2.5) |
+
+### 2.2 Auditable actions catalogue (AUD-001, AUD-004)
+
+| Area | Action codes | Outcomes recorded |
+|---|---|---|
+| Authentication (Q-11) | `auth.login` (first sight of a new session), `auth.logout`, `auth.token_rejected`, `auth.access_denied` (unprovisioned, inactive user or ended session) | S / D |
+| Users | `user.provision`, `user.provision_retry`, `user.update`, `user.activate`, `user.deactivate`, `user.credential_reset`, `user.idp_sync_failed` | S / F / D |
+| Roles (RBAC-008) | `role.assign`, `role.revoke` | S / D |
+| Departments | `department.create`, `department.update`, `department.deactivate`, `department.reactivate`, `department.membership_add`, `department.membership_end` | S / D |
+| Reference data | `category.create`, `category.update` | S / D |
+| Cases | `case.create`, `case.read` (**DENIED only**), `case.update`, `case.status_change`, `case.archive`, `case.reopen` | S / F / D |
+| Case assignments (CASE-011) | `case.member_add`, `case.member_role_change`, `case.member_remove`, `case.lead_assign` | S / D |
+| Documents | `document.upload`, `document.version_create`, `document.metadata_update`, `document.archive`, `document.restore`, `document.read` (**DENIED only**), `document.delete_attempt` (always DENIED) | S / F / D |
+| Document access (AUD-005) | `document.preview`, `document.download` | S / D (fail closed) |
+| Sharing (Q-03) | `document.grant_create`, `document.grant_revoke` | S / D |
+| Audit | `audit.query`, `audit.read` | S / D |
+| Operations | `storage.reconciliation_run`, `system.bootstrap_super_admin`, `system.seed_reference_data` | S / F |
+
+**Not audited, by design** (to keep the trail meaningful): successful list and read calls on case and document **metadata**. They are frequent and low-risk, and the PRD and SCOPE list document access, not metadata reads. This is a decision for the product owner to confirm (part of Q-11). Denied reads **are** audited.
+
+### 2.3 Authentication events (Q-11)
+
+Keycloak performs login, so the backend cannot observe password or OTP failures. The design:
+
+1. **Login success:** the backend records `auth.login` the first time it sees a token with a new `sid` (insert into `auth_sessions`, `ON CONFLICT DO NOTHING`; an audit row is written only if a row was actually inserted). A small in-process LRU of known `sid`s avoids a DB write on every request.
+2. **Logout:** `POST /auth/logout` records `auth.logout` and ends the session (AUTHORIZATION_DESIGN §3). Session expiry without an explicit logout is not observable in V1 and is not recorded.
+3. **Failed logins and lockouts** stay in **Keycloak's event store** (login events enabled, 90-day expiry [ASSUMPTION]), where Keycloak administrators can review them. Pulling them into `audit_events` is deferred to [FUTURE V2 security monitoring]. This is how "login and logout events **where available**" (SCOPE Module 6) is met honestly.
+
+### 2.4 Authentication and authorization failure logging (AUD-006)
+
+| Failure | Where recorded | Flood protection |
+|---|---|---|
+| Missing, invalid or expired token (401) | App log (always) + `audit_events` `auth.token_rejected` | At most **1 audit row per source IP per reason per minute**, with an aggregated `count` in metadata (in-memory window). App-log lines are also rate-limited |
+| Unprovisioned or inactive user, ended session | `auth.access_denied` DENIED | Same as above, keyed by subject |
+| Permission or policy denial (403/404) | The attempted action with outcome DENIED + `reason_code` (e.g. `NOT_CASE_MEMBER`, `ROLE_NOT_HELD`, `CASE_READ_ONLY`, `SELF_MODIFICATION_FORBIDDEN`) | Not sampled: these come from authenticated users and matter most |
+| Validation failure on a mutating request | Recorded only for uploads (`FAILURE` + reason). Ordinary 400s are application-log only | — |
+
+### 2.5 Sensitive-data handling (AUD-009)
+
+- **Never recorded** (in audit metadata or application logs):
+  - access, refresh or ID tokens; `Authorization` and `Cookie` headers
+  - passwords, OTPs, client secrets, MinIO keys
+  - document bytes or extracted text
+  - full request bodies; query strings of content URLs
+- **Metadata allow-list per action** (enforced by `MetadataSanitizer`), for example:
+  - `case.update` → `{changedFields: [...], before: {...}, after: {...}}`, limited to case metadata fields; description values truncated to 200 characters
+  - `document.upload` → `{versionNumber, sha256, sizeBytes, detectedMimeType, extension, categoryCode, duplicateOf?}`. The original filename **is** recorded (it is document metadata, not content)
+  - `audit.query` → the filter values
+- String values truncated (≤ 500 characters), keys outside the allow-list dropped, total ≤ 8 KiB (DB CHECK).
+- IP addresses and user agents are personal data. Visible only to auditors through `/audit-events`. The case-lead access-history view omits them.
+
+### 2.6 Protection of audit records (AUD-007, AUD-008)
+
+| Layer | Control |
+|---|---|
+| API | No endpoint creates, updates or deletes audit events. Only `GET` with `audit:read` (AUDITOR, Q-15) |
+| Application role | `abhilekh_app` has `SELECT, INSERT` on `audit_events` (and INSERT on all columns except `id` and `occurred_at`). No `UPDATE`, `DELETE` or `TRUNCATE` |
+| Trigger | `BEFORE UPDATE OR DELETE ON audit_events` → `RAISE EXCEPTION`. Also active for the owner role, unless the trigger is explicitly disabled (which shows up in the DB logs) |
+| Statement-level | `BEFORE TRUNCATE` trigger raising an exception |
+| Separation | Migrations run as `abhilekh_owner`. Superuser credentials are not available to the application |
+| Read audit | Every audit query is itself audited |
+| Retention | Indefinite in V1. No purge path exists in the application |
+
+### 2.7 Audit writing semantics
+
+- **Mutations:** the audit row is in the same transaction as the change. A failed audit insert rolls back the change.
+- **Document content access:** the audit row is committed **before** the first byte is sent. If it fails → 503, no content (fail closed).
+- **Denials and failures:** written outside the failed transaction. If writing the denial audit itself fails, the denial is still returned and an `error` log is emitted.
+- **Ordering:** `id` is monotonic per insert. `occurred_at` comes from the DB clock. Hosts must be NTP-synchronized (§12).
+
+## 3. Secret management (NFR-SEC-003)
+
+| Secret | Holder | Source |
+|---|---|---|
+| DB `abhilekh_app` password | backend | Env / Docker secret |
+| DB `abhilekh_owner` password | migration job only | Env of the migration command; not in the runtime container |
+| Keycloak DB password, Keycloak admin bootstrap password | keycloak | Env / Docker secret; the bootstrap admin is replaced by a named admin after setup |
+| `abhilekh-web` client secret | frontend BFF | Env / secret |
+| `abhilekh-backend-admin` client secret | backend | Env / secret |
+| MinIO `abhilekh-app` keys | backend | Env / secret |
+| MinIO root, ops and backup keys | init container, operators | Not in the backend environment |
+| Cursor HMAC key | backend | Env / secret (≥ 32 random bytes) |
+
+Rules:
+
+- Never committed. `.gitignore` covers `.env*` except `.env.example`.
+- `.env.example` holds placeholders such as `CHANGE_ME`.
+- Startup refuses known placeholder values when `NODE_ENV=production`.
+- Rotation procedure documented in INFRASTRUCTURE_DESIGN §8.
+- A secret-scanning check (e.g. `gitleaks`) runs in CI [proposal].
+
+## 4. TLS (NFR-SEC-001)
+
+- **Production:** HTTPS only at the reverse proxy (TLS 1.2+, preferably 1.3), with HSTS (`max-age` ≥ 6 months, after verification). Internal hops (backend → PostgreSQL, MinIO and Keycloak) use TLS when they cross a host boundary. On a single host with an isolated Docker network, internal TLS is recommended but may be waived by documented decision (Q-26).
+- Keycloak runs in production mode with `hostname` configured and HTTPS. The issuer URL in tokens must be the public HTTPS URL.
+- **Development:** plain HTTP on `localhost` only, never exposed to other machines (ports bound to 127.0.0.1).
+
+## 5. Encryption at rest (NFR-SEC-002)
+
+See DOCUMENT_STORAGE_DESIGN §10 and **Q-05**. PostgreSQL has no built-in transparent data encryption, so database encryption at rest is provided at the volume level. Backups are encrypted separately. Until Q-05 is decided, NFR-SEC-002 is **not satisfiable** and is recorded as a Blocker.
+
+## 6. Input validation (API-002)
+
+- DTO validation with whitelist and reject-unknown (BACKEND_DESIGN §5). Lengths aligned with the DB constraints, so violations become 400s, not DB errors.
+- UUIDs validated at the route.
+- Enums validated. Sort and filter fields allow-listed.
+- No raw SQL built from strings: tagged-template raw queries only, enforced by lint.
+- The JSON body limit is 100 KiB for non-upload routes.
+- Free text is stored as given (no HTML sanitization at the API). The frontend must escape output. React does this by default; using `dangerouslySetInnerHTML` is forbidden in the frontend phase.
+
+## 7. File upload security (DOC-005, DOC-020)
+
+| Threat | Control |
+|---|---|
+| Disguised executables or HTML | Allow-list + magic bytes + structural checks + stored detected type; no inline rendering except PDF/JPEG/PNG; `nosniff` |
+| Polyglot / script-bearing PDF | Served with `CSP: sandbox`; the frontend uses PDF.js with scripting disabled |
+| Macro malware (DOC, renamed DOCM) | `vbaProject.bin` rejection for DOCX; DOC always served as an attachment; ClamAV (Q-08) |
+| Zip bomb | No decompression at all; central-directory ratio and entry-count limits |
+| Path traversal and key injection | UUID-only keys; the filename is display metadata only |
+| Header injection via filename | CR/LF and quotes stripped; RFC 5987 encoding |
+| Oversized or slow uploads (DoS) | Size cap, streaming counter, per-user and global upload concurrency limits, request timeout, rate limit |
+| Malware distribution | `SCAN_MODE=required` → fail closed. If scanning is not adopted, `scan_status = NOT_SCANNED` is shown to users, and the limitation is documented. **ClamAV cannot guarantee detection.** It is a mitigation, not a guarantee |
+
+## 8. Secure error handling (API-007)
+
+- One Problem Details format. Unknown errors → generic 500 with `requestId` only.
+- Prisma, S3 and Keycloak errors are mapped and never passed through (no SQL text, constraint names, bucket names or URLs in responses).
+- 404 for inaccessible resources, so their existence is not leaked.
+- Swagger and stack traces are disabled in production.
+
+## 9. Rate limiting
+
+In-memory `@nestjs/throttler` (single instance, AD-11) [ASSUMPTION: values to be tuned in Phase 10]:
+
+| Bucket | Limit |
+|---|---|
+| Default, per authenticated user | 300 requests / minute |
+| Unauthenticated, per IP | 60 requests / minute |
+| Uploads, per user | 30 / hour, plus at most 2 concurrent |
+| Content downloads, per user | 120 / minute |
+| Admin mutations, per user | 60 / minute |
+| `/audit-events`, per user | 60 / minute |
+
+Trusted proxy configuration (`trust proxy` hops) is set so the client IP comes from the reverse proxy only. Keycloak brute-force protection covers the login endpoint.
+
+## 10. Security testing (summary — detail in TESTING_STRATEGY §8)
+
+- Negative authorization tests for every endpoint (IDOR, cross-department, cross-case, role-escalation, self-modification).
+- Token tests: wrong `iss`, `aud`, `alg`, `typ`; expired; `none` algorithm; foreign key; ID token used as access token.
+- Upload tests: spoofed extension, spoofed MIME, oversized file, zip bomb, DOCM renamed to DOCX, EICAR test file (scanner).
+- Audit tests: required events exist, and the app role cannot UPDATE, DELETE or TRUNCATE.
+- Dependency audit (`npm audit` / OSV) and secret scanning in CI. OWASP ZAP baseline against staging before release [proposal].
+
+## 11. Backup and recovery
+
+See DOCUMENT_STORAGE_DESIGN §11 and INFRASTRUCTURE_DESIGN §9. Backups contain sensitive data. They are encrypted, access-restricted, and restore tests are themselves recorded.
+
+## 12. Monitoring requirements (V1 baseline)
+
+| Signal | Source | V1 mechanism |
+|---|---|---|
+| Liveness and readiness | `/health/*` | Docker health checks; uptime check in production |
+| Error rates, latency | pino JSON logs | Log aggregation per deployment choice. Prometheus/Grafana/OpenTelemetry are **not** added in V1 (PRD §7 lists them; introduce when required) |
+| Security signals | Audit DENIED events; `auth.token_rejected` counts; Keycloak login-failure events | Documented audit queries an auditor runs (e.g. denials per user per day). Automated alerting is [FUTURE V2] |
+| Integrity signals | Reconciliation report (orphans, **missing objects = critical**) | Operator runbook |
+| Dependency health | DB connection errors, S3 errors, JWKS refresh failures, ClamAV failures | Error-level log events with stable `event` names |
+| Clock | NTP on hosts | Required for token validation and audit timestamps |

@@ -1,0 +1,217 @@
+# ABHILEKH V1 — Backend Design (NestJS)
+
+**Status:** PROPOSED — awaiting approval. No code is created until approval.
+**Runtime:** Node.js 24 LTS · NestJS 11 · TypeScript (strict) · Prisma ORM (major version confirmed in spike Q-28) · Express platform.
+Versions are pinned exactly in `package.json` / lockfile at Phase 4. The exact patch versions are verified then, not assumed here.
+
+---
+
+## 1. Design goals
+
+1. One deployable (AD-01), with module boundaries strong enough that splitting one out later would be mechanical.
+2. Authorization and audit cannot be forgotten: they are enforced by global guards, by tests that enumerate routes, and by transaction helpers that require an audit entry.
+3. Explicit over clever: plain services and Prisma, no generic repository layer, no CQRS, no event bus in V1.
+4. Uploads and downloads are streamed. Large files never sit in memory (NFR-PERF-003).
+
+## 2. Modules and responsibilities
+
+| Module | Responsibility | Main providers | Exports |
+|---|---|---|---|
+| `config` | Load and validate environment config at startup (fail fast). Typed accessors | `AppConfigService` | config service |
+| `common` | Problem Details errors, exception filter, pagination DTOs, sort parser, request-context (AsyncLocalStorage), ID validation pipes, filename sanitizer | `RequestContext`, `ProblemExceptionFilter` | utilities |
+| `database` | `PrismaService` (app role), `TransactionRunner` (`runInTransaction(fn, {isolation, timeout})`), Prisma error → domain error mapping | `PrismaService`, `TransactionRunner` | both |
+| `health` | `/health/live`, `/health/ready` (DB, MinIO, JWKS reachability; ClamAV if enabled) | `HealthController` | — |
+| `auth` | JWT validation (`JwtAuthGuard`), JWKS client, `ActorResolver`, `ActorGuard`, `/me`, `/auth/logout`, `auth_sessions` handling | guards, `ActorResolver` | guards, `@CurrentActor()` |
+| `authorization` | `PERMISSION_MATRIX`, `PermissionGuard`, `@RequirePermission`, `@Public`, `PolicyService` (`AdminPolicy`, `CasePolicy`, `DocumentPolicy`), `AuthorizedQueryBuilder`, eligibility evaluation | as listed | policies, decorators |
+| `audit` | `AuditService.record(tx, event)` (inside a transaction), `recordOutsideTransaction(event)`, metadata sanitizer, `AuditQueryService` + `AuditController` | `AuditService` | `AuditService` |
+| `identity-provider` | Keycloak Admin REST adapter: create user, find by attribute, enable/disable, logout sessions, execute-actions email, `mfa-required` group sync. Token caching for the service account | `KeycloakAdminClient` (interface `IdentityProviderPort`) | port |
+| `storage` | S3 adapter (AWS SDK v3): streaming multipart upload to staging, server-side copy to evidence, get object stream, head, delete-from-staging. Bucket names from config | `ObjectStorageService` (interface `ObjectStoragePort`) | port |
+| `malware-scan` | `MalwareScannerPort`: `ClamAvScanner` (clamd INSTREAM over TCP) or `DisabledScanner`, selected by config (Q-08) | scanner | port |
+| `reference-data` | Roles (read), case categories, document categories (CRUD-lite, no delete) | services + controllers | `CategoryLookupService` |
+| `users` | Provisioning, profile management, activation and deactivation, role assignment and revocation | `UsersService`, `UserProvisioningService`, `RoleAssignmentService` | lookups |
+| `departments` | Department CRUD-lite, deactivation, memberships | `DepartmentsService`, `MembershipsService` | `DepartmentLookupService` |
+| `cases` | Case CRUD-lite, reference generation, status machine, archive and reopen, members and lead, case history, eligible-member search | `CasesService`, `CaseMembersService`, `CaseReferenceService`, `CaseHistoryService`, `CaseAccessService` | `CaseAccessService`, `CaseHistoryService.append(tx, …)` |
+| `documents` | Upload pipeline, file inspection, document metadata, versions, content streaming, access grants (Q-03), access history, duplicate detection | `DocumentUploadService`, `FileInspectionService`, `DocumentsService`, `DocumentVersionsService`, `DocumentContentService`, `DocumentGrantsService` | — |
+
+**Not created in V1:** notification, workflow, search-engine, queue, AI, integrity/blockchain modules.
+
+## 3. Dependency boundaries
+
+The allowed imports are shown in SYSTEM_ARCHITECTURE §4. They are enforced by `eslint-plugin-boundaries` (or an equivalent `no-restricted-imports` configuration) in CI:
+
+- `platform/*` (config, common, database, storage, identity-provider, malware-scan, health) → no imports from `modules/*`.
+- `security/*` (auth, authorization, audit) → platform only (authorization reads membership tables through Prisma, read-only).
+- `modules/*` → platform, security, and **only the exported services** of other modules (`cases` → `departments` lookup; `documents` → `CaseAccessService`, `CaseHistoryService`).
+- Controllers never touch Prisma. Services own their tables. Cross-module writes only happen through exported service methods that accept a transaction client `tx`.
+
+## 4. Proposed directory structure
+
+```text
+backend/
+├── package.json · tsconfig.json (strict) · nest-cli.json · .eslintrc · jest.config.ts
+├── .env.example                      # no secrets
+├── prisma/
+│   ├── schema.prisma                 # Phase 2 output (after approval)
+│   ├── migrations/                   # generated + hand-written SQL sections
+│   └── seed/
+│       ├── reference.seed.ts         # roles, categories — all environments, idempotent
+│       └── dev.seed.ts               # synthetic demo data — development only
+├── scripts/
+│   ├── bootstrap-super-admin.ts      # one-time CLI
+│   └── storage-reconcile.ts          # orphan report (DOCUMENT_STORAGE_DESIGN §8)
+├── src/
+│   ├── main.ts                       # bootstrap, security middleware, Swagger (non-prod or protected)
+│   ├── app.module.ts
+│   ├── platform/
+│   │   ├── config/                   # env schema (zod), AppConfigService
+│   │   ├── common/                   # errors/, filters/, pagination/, context/, pipes/, validation/
+│   │   ├── database/                 # prisma.service.ts, transaction-runner.ts, prisma-error.mapper.ts
+│   │   ├── storage/                  # object-storage.port.ts, s3-object-storage.service.ts
+│   │   ├── identity-provider/        # identity-provider.port.ts, keycloak-admin.client.ts
+│   │   ├── malware-scan/             # scanner.port.ts, clamav.scanner.ts, disabled.scanner.ts
+│   │   └── health/
+│   ├── security/
+│   │   ├── auth/                     # jwt-auth.guard.ts, actor.resolver.ts, actor.guard.ts, me.controller.ts, auth.controller.ts
+│   │   ├── authorization/            # permissions.ts, permission-matrix.ts, case-role-matrix.ts, permission.guard.ts,
+│   │   │                             # decorators/, policies/{admin,case,document}.policy.ts, authorized-query.builder.ts
+│   │   └── audit/                    # audit.service.ts, audit-actions.ts, metadata-sanitizer.ts, audit.controller.ts, dto/
+│   └── modules/
+│       ├── reference-data/
+│       ├── users/                    # controllers/, services/, dto/
+│       ├── departments/
+│       ├── cases/
+│       └── documents/                # upload/, inspection/, content/, versions/, grants/
+└── test/
+    ├── unit/ (co-located *.spec.ts is also allowed)
+    ├── integration/                  # real Postgres + MinIO, mocked JWKS
+    ├── e2e/                          # Supertest against the full app
+    └── support/                      # token factory (test JWKS), data factories, db reset (owner role)
+```
+
+## 5. Controllers, services and DTOs
+
+**Controller rules:**
+
+- One controller per resource (`CasesController`, `CaseMembersController`, `DocumentsController`, `DocumentVersionsController`, `DocumentContentController`, …).
+- Each handler declares `@RequirePermission(...)` (or `@Public()`), Swagger annotations, typed DTOs, and `ParseUUIDPipe({version: '4'})` on every ID parameter. Invalid UUIDs return 400 before any DB access.
+- Controllers map DTO → service command → response DTO. **Prisma entities are never returned directly**; response mappers choose the fields explicitly. This stops new columns, such as storage keys, from leaking.
+
+**Validation:**
+
+- Global `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true, transformOptions: { enableImplicitConversion: false } })` with `class-validator`.
+- Strings: `@IsString()`, `@MaxLength(n)` matching the DB limits, trimmed through `@Transform`, `@Matches` for codes.
+- Enums: `@IsEnum`. IDs: `@IsUUID('4')`. Dates: ISO-8601 strings with `@IsISO8601({strict: true})`.
+- List queries: `limit` 1–100 (default 20), `offset` 0–10 000 (deeper offsets → use filters), `sort` parsed against a per-endpoint allow-list.
+- Multipart uploads are validated by a custom streaming parser (§10), not by `ValidationPipe`.
+
+**Services** contain the business logic and call `PolicyService` explicitly after loading resources. Example (pseudo-code, for illustration only):
+
+```text
+updateCase(actor, caseId, dto, ifMatchVersion):
+  run transaction:
+    case = tx.case.findUnique(caseId)                    → null ⇒ NotVisible
+    decision = casePolicy.can(actor, 'case:update', case)  → NotVisible/Forbidden ⇒ throw
+    assertCaseWritable(case)                              → 409 CASE_READ_ONLY
+    validate category active
+    updated = tx.case.updateMany({id, rowVersion: ifMatchVersion}, {..., rowVersion: +1})
+    updated.count == 0 ⇒ 412 PRECONDITION_FAILED (stale)
+    caseHistory.append(tx, CASE_UPDATED, diff)
+    audit.record(tx, case.update SUCCESS, {changedFields})
+```
+
+## 6. Prisma integration
+
+- `PrismaService extends PrismaClient`, connected on module init and disconnected on shutdown (`enableShutdownHooks`). Runtime credentials: `abhilekh_app` (DATABASE_URL). Migration credentials: `abhilekh_owner` (MIGRATION_DATABASE_URL), used only by CLI scripts.
+- Connection pool sized by config (default 10) [ASSUMPTION].
+- `TransactionRunner.run(fn, opts)` wraps `prisma.$transaction(async tx => fn(tx), { isolationLevel: ReadCommitted, maxWait: 2000, timeout: 5000 })`. It retries **only** serialization and deadlock errors (P2034 / SQLSTATE 40001, 40P01), at most 2 times with jitter.
+- Row locks: `tx.$queryRaw\`SELECT id FROM cases WHERE id = ${id} FOR UPDATE\``. Tagged templates only. **`$queryRawUnsafe` and `$executeRawUnsafe` are forbidden by lint rule.**
+- Error mapping: P2002 (unique) → 409 with a domain-specific code (e.g. `CASE_MEMBER_ALREADY_ACTIVE`); P2003 (FK) → 422; P2025 (not found) → 404; check-constraint violations (P2004/raw 23514) → 422; anything else → 500 with no detail.
+- Prisma query logging is disabled in production (queries can contain parameter values).
+
+## 7. Authentication and authorization guards
+
+Order of global guards (registered as `APP_GUARD` in this order):
+
+1. `ThrottlerGuard`: rate limits (AUDIT_AND_SECURITY_DESIGN §9).
+2. `JwtAuthGuard`: skipped for `@Public()`. Validates the token (AUTHORIZATION_DESIGN §2.3) and puts claims on the request.
+3. `ActorGuard`: resolves the actor (AUTHORIZATION_DESIGN §2.4). Rejects missing or inactive users. Rejects ended sessions. Touches `last_seen_at` / `auth_sessions` (throttled, so not every request writes).
+4. `PermissionGuard`: requires `@RequirePermission` metadata (deny if absent) and runs the role-layer check.
+
+Resource checks are done in services through `PolicyService` (§5). Decorators: `@Public()`, `@RequirePermission(Permission.CaseUpdate)`, `@CurrentActor()`.
+
+## 8. Exception handling and error format
+
+- A single global `ProblemExceptionFilter` produces RFC 9457 `application/problem+json` (shape in API_DESIGN §1.5).
+- Domain errors: `DomainError(code, httpStatus, safeDetail, fieldErrors?)`. Subclasses `NotVisibleError` (404), `ForbiddenError` (403), `ConflictError` (409), `PreconditionFailedError` (412), `ValidationError` (400/422), `PayloadTooLargeError` (413), `UnsupportedMediaError` (415), `DependencyUnavailableError` (503).
+- Unknown errors → 500 `INTERNAL_ERROR` with only `requestId`. The stack trace goes to the server log, never to the response (API-007).
+- `NotVisibleError` / `ForbiddenError` trigger `audit.recordOutsideTransaction(... DENIED ...)` in the filter, using context the service placed in `RequestContext` (action, resource, case and document IDs).
+- Failures of mutating operations after authorization (validation of uploaded files, storage failure) are recorded as outcome `FAILURE` the same way.
+
+## 9. Transaction management
+
+| Operation | Transaction scope | Locks / concurrency | Notes |
+|---|---|---|---|
+| Create case | counter upsert → insert case → insert lead `case_members` (+ creator as INVESTIGATOR if lead differs) → `case_events` → `audit_events` | Counter row lock (department, year) | CASE-017 |
+| Update case metadata | update with `row_version` → history → audit | Optimistic (`If-Match`) | 412 on stale |
+| Status change, archive, reopen | `SELECT … FOR UPDATE` on case → validate transition from **locked** state → update → history → audit | Pessimistic | Prevents two racing transitions |
+| Add, remove or change member | Lock case row (`FOR UPDATE`) → eligibility check → insert/close rows → history → audit | Pessimistic + partial unique indexes | P2002 → 409 |
+| Swap lead | Lock case → close old lead row → insert new lead row (old lead becomes INVESTIGATOR unless told otherwise) → history → audit | Same | Keeps "exactly one lead" |
+| Upload new document (DB part) | Lock the case with `SELECT … FOR UPDATE` → re-check policy and writability against the **locked** row → increment `document_counter` → insert document → insert version → history → audit | Case row lock (exclusive, held for milliseconds). `FOR SHARE` followed by an update is deliberately **not** used: two concurrent uploads would deadlock when upgrading the lock | Storage work happens **before** the transaction (DOCUMENT_STORAGE_DESIGN §4). Serializes against archive and close transitions, which lock the same row |
+| New version (DB part) | Lock document `FOR UPDATE` → check `latest_version_number == expectedCurrentVersionNumber` (else 409 `VERSION_CONFLICT`) → insert version N+1 → update document current/latest → history → audit | Pessimistic | Never overwrites. Rejects stale clients |
+| Archive or restore document | Lock document → state check → update → history → audit | Pessimistic | |
+| Role assignment or revoke | Lock target user row → anti-escalation checks (last-super-admin check counts under lock) → insert/close → audit | Pessimistic | |
+| End membership | Lock membership → end → revoke department roles in that department → clear primary department → audit | Pessimistic | |
+| Provision user | TX1 (pending + memberships + roles + audit) → Keycloak call → TX2 (subject + ACTIVE + audit) | — | Saga with idempotent retry (AUTHORIZATION_DESIGN §3) |
+| Deactivate user | TX (status + end sessions + audit) → Keycloak disable/logout (retry 3×, then log an error and expose a `idpSyncPending` flag) | Lock user row | DB is authoritative |
+
+Rules: **no network I/O (MinIO, Keycloak, ClamAV) inside a DB transaction.** Transactions stay short (timeout 5 s). Authorization is **re-checked inside** the final transaction for long-running operations such as uploads (time-of-check/time-of-use protection).
+
+## 10. File upload and download handling (backend view)
+
+Full lifecycle: DOCUMENT_STORAGE_DESIGN.
+
+- Uploads use **busboy** directly on the request stream inside a dedicated controller. Multer is not used: its memory storage buffers whole files and its disk storage writes temporary files.
+- Part order contract: text fields first, then exactly one `file` part. Fields that arrive after the file, or more than one file → 400.
+- Limits passed to busboy: `files: 1`, `fields: 10`, `fieldSize: 8 KiB`, `fileSize: UPLOAD_MAX_BYTES + 1` (the extra byte detects overflow → 413).
+- The pipeline is `file stream → InspectingHashTransform (SHA-256, byte count, first 64 KiB captured) → S3 multipart upload to staging`. Back-pressure is respected (`stream.pipeline`).
+- A per-actor concurrency limit (default 2 simultaneous uploads) and a global limit (default 8) are kept in memory → 429 when exceeded.
+- Request timeout for upload routes: 15 min [ASSUMPTION, tied to the max size in Q-07]. An aborted client connection aborts the S3 multipart upload.
+- Downloads: `DocumentContentService` authorizes, audits (fail closed), then `GetObject` → `stream.pipeline(s3Body, res)` with headers set before the first byte. A storage error before the first byte → 503 problem. After the first byte the connection is destroyed and the error logged.
+
+## 11. Audit integration
+
+- `AuditService.record(tx, AuditEventInput)`: inside the caller's transaction. Mandatory for every mutating service method. A unit-test helper asserts that each mutating method's tests observe an audit row.
+- `AuditService.recordOutsideTransaction(input)`: its own short transaction. Used for denials, failures, reads of document content, and authentication events. For document content reads, a failure here becomes a `DependencyUnavailableError` (fail closed). For denial logging, a failure here is logged at `error` level and the original denial response is still returned. The denial is never turned into success.
+- The actor, request ID, IP, user agent, method and route template come from `RequestContext` automatically. Services supply the action, outcome, resource and safe metadata.
+- `MetadataSanitizer` keeps only allow-listed keys per action (AUDIT_AND_SECURITY_DESIGN §2.5) and truncates long strings.
+
+## 12. Configuration management
+
+- All configuration comes from environment variables, validated by a **zod** schema at startup. Startup fails with a list of missing or invalid keys and no values printed (NFR-MAINT-005, NFR-SEC-003).
+- Groups: `APP_*` (port, env, CORS origins, trusted proxy hops), `DATABASE_URL`, `OIDC_*` (issuer, audience, allowed azp, JWKS cache), `KEYCLOAK_ADMIN_*` (base URL, realm, client id, client secret), `S3_*` (endpoint, region, access key, secret key, staging bucket, evidence bucket, force path style), `UPLOAD_*` (max bytes, allowed types, concurrency), `SCAN_*` (mode `disabled|required`, clamd host/port, timeout), `THROTTLE_*`, `LOG_LEVEL`, `BUSINESS_TIMEZONE`.
+- Secrets come from the environment only; in production from Docker secrets or the deployment's secret store (INFRASTRUCTURE_DESIGN §8). Nothing secret is tracked in git. `.env.example` holds placeholders only.
+
+## 13. Logging
+
+- **pino** (via `nestjs-pino`), JSON output. Every line carries `requestId`, `userId` (if known), `route`, `statusCode` and `durationMs`.
+- Redaction paths: `req.headers.authorization`, `req.headers.cookie`, `*.password`, `*.secret`, `*.token`, `*.accessKey`, `*.secretKey`. Request and response bodies are never logged.
+- `X-Request-Id` is accepted if it is a valid UUID, otherwise generated. It is echoed in responses and problem bodies.
+- Application logs are operational. **They are not the audit trail.** The audit trail is `audit_events` only.
+
+## 14. Error handling and recovery
+
+| Failure | Behaviour |
+|---|---|
+| DB unavailable | `/health/ready` fails. Requests → 503 `DEPENDENCY_UNAVAILABLE`. Nothing is written to storage before the DB authorization check succeeds |
+| MinIO unavailable | Uploads → 503 (staging object aborted). Downloads → 503 before the first byte. Metadata endpoints keep working |
+| Keycloak JWKS unavailable | Cached keys keep working until the cache expires. After that → 503 for new `kid`s. Never fail open |
+| Keycloak Admin API unavailable | Provisioning stays `PENDING_PROVISIONING` (retry endpoint). Deactivation succeeds in the DB, and `idpSyncPending` is flagged |
+| ClamAV unavailable with `SCAN_MODE=required` | Upload → 503 `SCAN_UNAVAILABLE`. **Fail closed:** nothing unscanned becomes available |
+| Commit fails after copy to evidence | Orphan evidence object (no metadata). Logged with keys and picked up by the reconciliation report |
+| Process crash mid-upload | Staging object expires through lifecycle. Incomplete multipart uploads are aborted by the lifecycle rule. No DB rows exist |
+
+Graceful shutdown: stop accepting connections, let in-flight requests finish (30 s grace), close Prisma.
+
+## 15. API documentation (API-006)
+
+`@nestjs/swagger` generates OpenAPI 3.1 from decorators. It is served at `/api/docs` in development, and is disabled or behind authentication in production. The spec is exported to `docs/versions/V1/api/openapi.json` in CI, and CI checks it against API_DESIGN.md (contract test T-API-01, TESTING_STRATEGY §7.5).
