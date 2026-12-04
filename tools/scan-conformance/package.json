@@ -1,0 +1,13 @@
+{
+  "name": "abhilekh-scan-conformance",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "ClamAV scanning reference client, policy and tests (Q-08). No runtime dependencies.",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test:unit": "node --test test/unit.test.js",
+    "test:live": "node --test --test-concurrency=1 test/live.test.js",
+    "test:outage": "node --test --test-concurrency=1 test/outage.test.js"
+  }
+}

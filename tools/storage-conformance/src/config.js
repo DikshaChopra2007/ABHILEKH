@@ -7,9 +7,8 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 const RUNTIME = path.join(ROOT, '.runtime');
 
-function loadEnvFile() {
-  const file = path.join(ROOT, '.env.eval');
-  if (!fs.existsSync(file)) throw new Error('Missing .env.eval — run "npm run gen-env".');
+function loadEnvFile(file = path.join(ROOT, '.env.eval')) {
+  if (!fs.existsSync(file)) throw new Error(`Missing ${path.basename(file)} (evaluation: run "npm run gen-env"; dev: copy .env.example to .env)`);
   const env = {};
   for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
     const line = raw.trim();
@@ -21,6 +20,17 @@ function loadEnvFile() {
 }
 
 const PROVIDERS = {
+  // The PROVISIONAL development object store of the main Compose stack
+  // (docker compose --profile storage). Credentials come from the root .env.
+  dev: {
+    adapter: 'seaweedfs',
+    envFile: path.join(ROOT, '..', '..', '.env'),
+    prefix: 'OBJECTSTORE',
+    adminName: 'ADMIN',
+    endpoint: `http://127.0.0.1:${process.env.OBJECTSTORE_PORT || 9000}`,
+    container: 'abhilekh-objectstore-1',
+    fixedBuckets: { staging: 'abhilekh-staging', evidence: 'abhilekh-evidence' },
+  },
   seaweedfs: {
     prefix: 'SW',
     adminName: 'ADMIN',
@@ -44,8 +54,8 @@ const PROVIDERS = {
 function getConfig() {
   const name = process.env.PROVIDER;
   const p = PROVIDERS[name];
-  if (!p) throw new Error('Set PROVIDER=seaweedfs or PROVIDER=rustfs');
-  const env = loadEnvFile();
+  if (!p) throw new Error('Set PROVIDER=seaweedfs, rustfs or dev');
+  const env = loadEnvFile(p.envFile);
   const cred = (id) => ({
     accessKeyId: env[`${p.prefix}_${id}_ACCESS_KEY`],
     secretAccessKey: env[`${p.prefix}_${id}_SECRET_KEY`],
@@ -58,7 +68,7 @@ function getConfig() {
       admin: cred(p.adminName),
       app: cred('APP'),
       ops: cred('OPS'),
-      opsnb: cred('OPSNB'),
+      ...(name === 'dev' ? {} : { opsnb: cred('OPSNB') }),
       backup: cred('BACKUP'),
     },
     runtimeDir: RUNTIME,

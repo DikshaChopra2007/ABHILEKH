@@ -1,0 +1,78 @@
+// ABHILEKH V1 — Prisma schema (Prisma 7.10.1, PostgreSQL 17).
+//
+// Infrastructure baseline: only `audit_events` (DATABASE_DESIGN §4.17), the
+// table whose protection must be proven before any feature is built. The other
+// V1 tables are added in Phase 2 of the implementation plan.
+//
+// Prisma cannot express everything the design needs (DATABASE_DESIGN §6). Those
+// objects are hand-written SQL appended to the generated migration and are
+// covered by test/migrations.test.ts and the drift check (`npm run drift`).
+// The connection URL is in prisma.config.ts (Prisma 7).
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ActorType {
+  USER
+  SYSTEM
+  ANONYMOUS
+
+  @@map("actor_type")
+}
+
+enum AuditOutcome {
+  SUCCESS
+  FAILURE
+  DENIED
+
+  @@map("audit_outcome")
+}
+
+/// Security audit trail. Append-only: abhilekh_app has SELECT and INSERT only
+/// (column-level INSERT, without id), and the trigger
+/// audit_events_append_only rejects UPDATE, DELETE and TRUNCATE for everyone.
+/// Hand-written in the migration: GENERATED ALWAYS identity, CHECK
+/// constraints, the partial index on non-success outcomes, the trigger, grants.
+model AuditEvent {
+  id                BigInt       @id @default(autoincrement())
+  eventId           String       @unique @default(dbgenerated("gen_random_uuid()")) @map("event_id") @db.Uuid
+  /// Set by the database only: the trigger audit_events_set_occurred_at
+  /// overwrites any value a client sends (Prisma fills now() client-side).
+  occurredAt        DateTime     @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  actorType         ActorType    @map("actor_type")
+  actorUserId       String?      @map("actor_user_id") @db.Uuid
+  actorSubject      String?      @map("actor_subject") @db.VarChar(255)
+  actorUsername     String?      @map("actor_username") @db.VarChar(64)
+  sessionId         String?      @map("session_id") @db.VarChar(255)
+  action            String       @db.VarChar(64)
+  outcome           AuditOutcome
+  reasonCode        String?      @map("reason_code") @db.VarChar(64)
+  resourceType      String?      @map("resource_type") @db.VarChar(40)
+  resourceId        String?      @map("resource_id") @db.VarChar(64)
+  departmentId      String?      @map("department_id") @db.Uuid
+  caseId            String?      @map("case_id") @db.Uuid
+  documentId        String?      @map("document_id") @db.Uuid
+  documentVersionId String?      @map("document_version_id") @db.Uuid
+  requestId         String?      @map("request_id") @db.VarChar(64)
+  ipAddress         String?      @map("ip_address") @db.Inet
+  userAgent         String?      @map("user_agent") @db.VarChar(512)
+  httpMethod        String?      @map("http_method") @db.VarChar(10)
+  route             String?      @db.VarChar(255)
+  metadata          Json?
+
+  @@index([occurredAt], type: Brin)
+  @@index([actorUserId, id(sort: Desc)])
+  @@index([caseId, id(sort: Desc)])
+  @@index([documentId, id(sort: Desc)])
+  @@index([resourceType, resourceId, id(sort: Desc)])
+  @@index([action, id(sort: Desc)])
+  @@index([departmentId, id(sort: Desc)])
+  @@map("audit_events")
+}

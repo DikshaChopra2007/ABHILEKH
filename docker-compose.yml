@@ -152,23 +152,121 @@ services:
           memory: 1G
 
   # ---------------------------------------------------------------------------
-  # Object store: RESERVED — intentionally not configured.
+  # Object store: PROVISIONAL development configuration (opt-in "storage"
+  # profile). Q-06: SeaweedFS is the RECOMMENDED provider after the T-STORE
+  # evaluation (OBJECT_STORE_EVALUATION.md) but is NOT yet approved for
+  # production. The backend talks only to the S3 API (mandatory abstraction),
+  # so switching provider changes this service, not application code.
   #
-  # The S3-compatible provider has not been selected (Q-06: direction approved,
-  # provider evaluation pending — DOCUMENT_STORAGE_DESIGN.md §13). The product
-  # owner chose to defer this service rather than pick a provider provisionally.
-  # After selection, add here (INFRASTRUCTURE_DESIGN.md §5):
-  #   objectstore       S3 endpoint on 127.0.0.1:9000, named volume objectstore_data,
-  #                     networks: [data], memory limit <= 1G
-  #   objectstore-init  one-shot: buckets, Object Lock, lifecycle, identities, policies
+  #   docker compose --profile storage up -d objectstore
+  #   then once: (cd tools/storage-conformance; $env:PROVIDER="dev"; npm run setup)
+  #   (identities, IAM policies, buckets, Object Lock, staging lifecycle)
+  #
   # The unmaintained MinIO community image must not be used (product-owner decision).
   # ---------------------------------------------------------------------------
+  objectstore:
+    <<: *defaults
+    image: chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+    profiles: ["storage"]
+    # Single node: master + volume + filer + S3 gateway in one process.
+    command:
+      - server
+      - -dir=/data
+      - -ip.bind=0.0.0.0
+      - -master.volumeSizeLimitMB=1024
+      - -filer
+      - -s3
+      - -s3.port=8333
+    environment:
+      # Bootstrap administrator: SeaweedFS runs in unauthenticated "allow-all"
+      # mode when it has no identities, so it must never start without these.
+      # After setup, identities and IAM policies live in the filer.
+      AWS_ACCESS_KEY_ID: ${OBJECTSTORE_ADMIN_ACCESS_KEY:?Set OBJECTSTORE_ADMIN_ACCESS_KEY in .env}
+      AWS_SECRET_ACCESS_KEY: ${OBJECTSTORE_ADMIN_SECRET_KEY:?Set OBJECTSTORE_ADMIN_SECRET_KEY in .env}
+    volumes:
+      - objectstore_data:/data
+    ports:
+      - "127.0.0.1:${OBJECTSTORE_PORT:-9000}:8333"
+    networks:
+      - data
+    healthcheck:
+      # The S3 port answers (403 for an unsigned request) only when the master,
+      # volume server and filer are up. The image has wget (busybox).
+      test: ["CMD-SHELL", "wget -O /dev/null -T 5 http://127.0.0.1:8333/ 2>&1 | grep -q 403"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          # Evaluation peak was ~960 MiB during 200 MiB multipart uploads.
+          memory: 1536M
 
-  # ClamAV (optional "scan" profile) is also not added yet: Q-08 (include
-  # scanning?) and Q-34 (GPLv2 acceptance) are open.
+  # ---------------------------------------------------------------------------
+  # ClamAV 1.4 LTS: malware scanning daemon (Q-08 approved; Q-34: GPLv2,
+  # separate process, no linking — licence record in THIRD_PARTY_LICENSES.md).
+  #
+  # Optional in ordinary local development: it starts only with the "scan"
+  # profile (docker compose --profile scan up -d). Required in CI, staging and
+  # production, where the backend runs with SCAN_MODE=required and fails
+  # closed when this service is unavailable.
+  #
+  # The image ships a signature snapshot; freshclam (inside the container)
+  # keeps it current in the clamav_db volume.
+  # ---------------------------------------------------------------------------
+  clamav:
+    <<: *defaults
+    image: clamav/clamav:1.4.7@sha256:55e069d518bf0306ed598f1b8a3c686ec48dfa58361af2515ecc95df1ae0e9a8
+    profiles: ["scan"]
+    environment:
+      # Applied to clamd.conf by the image's /init script.
+      # Limits sized for the 100 MiB upload limit (Q-07): the backend rejects
+      # larger files itself; clamd refuses streams above 101 MiB.
+      CLAMD_CONF_StreamMaxLength: "101M"
+      CLAMD_CONF_MaxFileSize: "101M"
+      CLAMD_CONF_MaxScanSize: "400M"
+      CLAMD_CONF_MaxScanTime: "120000"
+      # "Could not scan everything" must never look clean: report it as a
+      # Heuristics.Limits.Exceeded.* / Heuristics.Encrypted.* match, which the
+      # backend treats as an incomplete scan and rejects.
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_CONF_AlertEncrypted: "yes"
+      # Macro presence is reported (Heuristics.OLE2.ContainsMacros) and
+      # classified separately from malware. HeuristicScanPrecedence "no" makes
+      # clamd finish the scan before reporting a heuristic, so a real malware
+      # signature always wins over the macro alert. (The backend also detects
+      # macros structurally, independently of ClamAV.)
+      CLAMD_CONF_AlertOLE2Macros: "yes"
+      CLAMD_CONF_HeuristicScanPrecedence: "no"
+      # How many times a day freshclam checks for new definitions.
+      FRESHCLAM_CHECKS: "12"
+    volumes:
+      - clamav_db:/var/lib/clamav
+    ports:
+      # Published on loopback only because the backend runs on the host during
+      # development. In staging/production ClamAV is not published at all.
+      - "127.0.0.1:${CLAMAV_PORT:-3310}:3310"
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh"]   # sends PING, expects PONG
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s              # first start loads ~110 MB of signatures
+    deploy:
+      resources:
+        limits:
+          # clamd holds the signatures in memory (~1.2 GiB) and briefly holds
+          # two copies while reloading after a definitions update.
+          memory: 3G
 
 volumes:
   pg_data:
+  clamav_db:
+  objectstore_data:
 
 networks:
   # Application tier: Keycloak now; backend and frontend later.

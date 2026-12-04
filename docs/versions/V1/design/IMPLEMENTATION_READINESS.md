@@ -10,6 +10,20 @@
 
 Implementation must not begin until the product owner approves this revised design **and** the remaining blocker is closed, or explicitly scoped as described in §10.
 
+### Revision 3 (2026-12-04): infrastructure implemented and verified
+
+| | Status |
+|---|---|
+| **Implemented and verified** (automated tests run 2026-12-04; INFRASTRUCTURE_VERIFICATION.md) | **PostgreSQL 17.12:** roles, `abhilekh_test`, `abhilekh_shadow`, maintenance-DB hardening. **Prisma 7.10.1:** configuration, baseline `audit_events` migration with hand-written SQL, drift check, T-DB-01…12 run as the real `abhilekh_app`. **Keycloak 26.8.2.** **ClamAV 1.4.7:** fail closed, incomplete scans rejected, macros flagged with preview blocked, definition-freshness thresholds, T-SCAN. **Object store:** T-STORE evaluation of SeaweedFS and RustFS, every test passed. **Integration:** T-INT-01…12 (networks, loopback ports, upload → scan → promote → audit, failure handling, persistence across restarts, no secrets in Git) |
+| **Implemented but not fully verified** | Staging-bucket **expiry** (configured and read back; the actual expiry needs at least 24 h, so a 48-hour soak is required). ClamAV's own macro heuristic (no real VBA sample used; the structural detector is verified). ClamAV behaviour on oversized embedded objects other than ZIP members (§3.3 residual risk) |
+| **Pending approval** | **Q-06 provider: SeaweedFS 4.56 recommended** (OBJECT_STORE_EVALUATION.md; it runs provisionally). Legal review of ClamAV distribution and signature-database terms (THIRD_PARTY_LICENSES.md). Approval of this revised design. Q-07, Q-09, Q-18 (retention period; dev uses 1 day), Q-26, Q-33, Q-30…Q-32, Q-35 |
+| **Deferred** | `objectstore-init` as a Compose one-shot (a host script until Q-06 is approved). Production hardening: TLS, `internal: true` network, encrypted volumes, WAL archiving (Q-25, Q-26). Multi-node object store. Backend and frontend services |
+
+**Infrastructure verdict:** ✅ **Ready for backend development**, Phases 4–7 (foundation, auth, authorization, cases), which need only PostgreSQL and Keycloak plus the verified audit table.
+
+- **Phase 8 (documents)** may be built against the provisional S3 endpoint through the mandatory S3 abstraction. Its storage configuration is final only after the **Q-06 approval**.
+- **Before production:** conditions C-1…C-6 of the evaluation and the ⚖ legal review.
+
 ---
 
 ## 1. Final architecture summary
@@ -47,12 +61,12 @@ ABHILEKH V1 is a **NestJS modular monolith** behind a **Next.js BFF**:
 |---|---|---|
 | Architecture | Modular monolith (AD-01) | Approved direction |
 | Backend | Node.js 24 LTS, NestJS 11, TypeScript strict, Express | Approved direction; versions pinned at Phase 4 |
-| ORM | Prisma; major version confirmed by spike (Q-28) | Approved direction |
-| Database | PostgreSQL 17 (≥ 15 required) | Approved direction; patch pinned at Phase 3 |
+| ORM | **Prisma 7.10.1** (exact pin) + `@prisma/adapter-pg`; spike done (Q-28) | **Implemented and verified** |
+| Database | PostgreSQL **17.12** (pinned by digest) | **Implemented and verified** |
 | Identity | Keycloak 26.x, OIDC Auth Code + PKCE, BFF (Q-10) | Approved direction; BFF pending |
-| Object storage | S3-compatible store via the S3 API (AWS SDK v3); provider-neutral design | **Direction approved (Q-06 Option D). Provider selection open: Blocker** |
+| Object storage | S3-compatible store via the S3 API (AWS SDK v3); provider-neutral design | Direction approved (Q-06 Option D). **Evaluated: SeaweedFS 4.56 recommended, awaiting approval**; it runs provisionally |
 | Encryption at rest | Production: volume-level (Option C). Development: object-store SSE with a development-only static key where supported, synthetic data only (Option A). V2: centralized key management (Option B) | **Approved (Q-05)** |
-| Malware scanning | ClamAV (GPLv2), synchronous, optional profile | Pending (Q-08, Q-34) |
+| Malware scanning | ClamAV **1.4.7** LTS (GPLv2, separate process), synchronous; required outside local dev; `scan` profile | **Approved (Q-08, Q-34); implemented and verified**. ⚖ Legal review of distribution and definition terms before release |
 | Scheduled work | `@nestjs/schedule`, in-process (grant-expiry sweep, AD-16) | New, proposed |
 | Cache and queues | None in V1 | Pending confirmation (Q-23) |
 | Validation, config, logging | class-validator, zod, pino | Libraries only |
@@ -115,7 +129,9 @@ ABHILEKH V1 is a **NestJS modular monolith** behind a **Next.js BFF**:
 | S-01 | Blocker → closed | Encryption at rest had no approved mechanism | **Resolved (Q-05).** Residual risk: volume encryption does not protect against a compromised running host, and there is no centralized key management. Documented in DOCUMENT_STORAGE_DESIGN §10; claim wording restricted |
 | S-02 | **Blocker** | The MinIO community image is unmaintained | **Direction resolved (Q-06 Option D); provider not yet selected.** Selection by the evaluation spike (DOCUMENT_STORAGE_DESIGN §13.4) |
 | S-03 | High | Access tokens remain valid ≤ 5 min after logout or compromise | Accepted risk, pending sign-off |
-| S-04 | High | Without ClamAV, macro-bearing DOC files reach users | Open (Q-08, Q-34); recommend `SCAN_MODE=required` |
+| S-04 | High | Without ClamAV, macro-bearing DOC files reach users | **Resolved:** Q-08/Q-34 approved; scanning required outside local dev; macro documents flagged, never previewed (verified) |
+| S-05 | High | *(New, 2026-12-04)* ClamAV 1.4.7 silently skips oversized ZIP members and answers OK | **Mitigated:** measured archive limits before scanning (INFRASTRUCTURE_VERIFICATION §3.3); a regression marker test watches the upstream behaviour |
+| S-06 | Medium | *(New, 2026-12-04)* `abhilekh_app` could connect to the `postgres` maintenance database (PUBLIC default) | **Resolved:** CONNECT revoked from PUBLIC on `postgres`/`template1` (T-DB-10) |
 | S-05 | High | Audit and evidence are not protected from privileged operators (DB superuser, governance bypass) | Documented honestly (Q-18; V2 tamper evidence) |
 | S-06 | Medium | Failed Keycloak logins not in `audit_events` | Q-11 |
 | S-07 | Medium | In-memory rate limiting needs a single backend instance | Accepted for V1 (AD-11). AD-16 is safe across instances (`SKIP LOCKED`) |
@@ -130,7 +146,7 @@ ABHILEKH V1 is a **NestJS modular monolith** behind a **Next.js BFF**:
 
 | ID | Severity | Finding | Status |
 |---|---|---|---|
-| D-01 | High | Integrity features beyond what Prisma's schema expresses (partial indexes with `NULLS NOT DISTINCT`, CHECKs, deferred FK, triggers, column grants) | Spike (Q-28) before the first migration |
+| D-01 | High | Integrity features beyond what Prisma's schema expresses (partial indexes with `NULLS NOT DISTINCT`, CHECKs, deferred FK, triggers, column grants) | **Spike done (Q-28):** all preserved, except that an *undeclared* plain-column unique index is dropped. Rule: declare it with `@@unique(map:)`. Column-withheld defaults replaced by a trigger (DATABASE_DESIGN §6) |
 | D-02 | Medium | `audit_events` volume unknown | BRIN + keyset now; partition later |
 | D-03 | Medium | Department membership history only in audit | Accepted |
 | D-04 | Low | Case row lock serializes uploads within one case | Accepted |
@@ -159,11 +175,11 @@ Entity relationships were rechecked after the grant-table changes. Every FK uses
 
 | ID | Severity | Question | Proposed answer | Blocks |
 |---|---|---|---|---|
-| Q-06 (selection) | **Blocker** | Which S3-compatible provider? | **Approve the time-boxed evaluation spike** (ST §13.4). It shortlists 2–3 candidates by desk review, runs T-STORE-01…12, records results in `OBJECT_STORE_EVALUATION.md` and recommends one provider for approval. The spike runs containers locally, so it needs explicit go-ahead | P3 (object store), P8 |
+| Q-06 (selection) | **Blocker for Phase 8 only** | Which S3-compatible provider? | **Evaluation done (2026-12-04).** **Recommend SeaweedFS 4.56** with conditions C-1…C-6; RustFS 1.0.7 as the alternative (OBJECT_STORE_EVALUATION.md). Awaiting approval | P8, production |
 | **Q-33** | **High** | Amend "MinIO" in DOC-006, SCOPE and the PRD to "S3-compatible object storage" | Approve the wording change as a separate docs commit; no requirement meaning changes otherwise | Requirement consistency; before P8 acceptance |
 | Q-26 | **High** (raised from Medium) | Production deployment target, TLS topology **and data-residency rules** | Single host or VM with Compose behind a TLS reverse proxy. Data residency now decides whether managed S3 is a candidate for Q-06 | Q-06 shortlist, P14 |
 | Q-07 | High | Maximum upload size; accept `.doc`? | 100 MiB; accept DOC, attachment only | P8 |
-| Q-08 | High | Include ClamAV scanning? | Yes, `SCAN_MODE=required` outside local dev | P3, P8 |
+| Q-08 | High | Include ClamAV scanning? | **Approved and implemented**: required in CI, staging and production; fail closed; macro flagging; freshness thresholds | — |
 | Q-09 | High | Preview scope | PDF, JPEG, PNG inline only | P8 |
 | Q-10 | High | Frontend token handling | Next.js BFF, tokens server-side | Frontend |
 | Q-15 | High | Audit read access | AUDITOR only | P9 |
@@ -172,7 +188,7 @@ Entity relationships were rechecked after the grant-table changes. Every FK uses
 | **Q-30** | Medium | Who may revoke court grants ("authorized investigators")? | LEAD_INVESTIGATOR and INVESTIGATOR revoke; only LEAD creates | P8 |
 | **Q-31** | Medium | Maximum grant duration and renewal | ≤ 90 days (`GRANT_MAX_DAYS`), minimum lead time 1 h; renewal = new grant after the old one ends; no extension endpoint | P8 |
 | **Q-32** | Medium | Closed/archived cases: allow access-reducing actions (remove member, revoke grant) and block access-expanding ones (add member, create grant)? | Yes. Consequence: court sharing must happen before closure, or the case is reopened (S-12) | P7, P8 |
-| **Q-34** | Medium | Accept ClamAV under GPLv2 (separate process, no linking)? | Accept | P3 (if Q-08 = yes) |
+| **Q-34** | Medium | Accept ClamAV under GPLv2 (separate process, no linking)? | **Approved**; licence texts preserved, record in THIRD_PARTY_LICENSES.md; ⚖ distribution and definition terms flagged for legal review before release | Release |
 | **Q-35** | Medium | Grant scope: whole document (all versions, including new ones) or pinned to one version? | Whole document | P8 |
 | Q-11 | Medium | Authentication audit approach | As proposed | P5 |
 | Q-12 | Medium | Case reference format | `<DEPTCODE>-<YYYY>-<NNNNNN>` | P7 |
@@ -183,7 +199,7 @@ Entity relationships were rechecked after the grant-table changes. Every FK uses
 | Q-23 | Medium | No Redis/BullMQ in V1 | Confirm | P3 |
 | Q-25 | Medium | Backup RPO/RTO | Set by operations | P10 |
 | Q-27 | Medium | Keycloak self-service | Password and OTP only | P3 |
-| Q-28 | Medium | Prisma version and drift spike | Spike before first migration | P2/P3 |
+| Q-28 | Medium | Prisma version and drift spike | **Approved and done**: Prisma 7.10.1, owner and app roles, shadow and test DBs, T-DB suite | — |
 | Q-29 | Medium | Performance workload | Product owner to define | P10 |
 | Q-19 | Low | Display per-case document number | Yes | — |
 | Q-20 | Low | Case deadline field | Exclude | — |
@@ -250,19 +266,19 @@ Each is labelled [ASSUMPTION] where it appears:
 | Area | Status |
 |---|---|
 | Architecture | ✅ Ready, pending approval of revision 2 |
-| Database model | ✅ Ready, pending approval; Q-28 spike required; Q-35 may change one CHECK/column if "pinned version" is chosen |
+| Database model | ✅ Ready, pending approval; Q-28 spike **done**; Q-35 may change one CHECK/column if "pinned version" is chosen |
 | Backend design | ✅ Ready, pending approval |
 | API contract | ✅ Ready, pending approval (64 endpoints) |
 | Authorization | ✅ **Approved** (Q-01…Q-04); Q-30, Q-32, Q-35 confirm interpretations |
-| Storage and integrity | ❌ **Blocked** on the Q-06 provider selection; Q-18 retention open |
-| Security | ✅ Q-05 resolved; S-04 depends on Q-08 |
-| Infrastructure | ❌ **Blocked** on the Q-06 provider selection (object-store image); Q-26 raised to High |
+| Storage and integrity | ⚠️ Evaluated; **Q-06 approval pending** (SeaweedFS recommended); Q-18 retention open |
+| Security | ✅ Q-05, Q-08, Q-34 resolved; S-05/S-06 mitigated; ⚖ ClamAV legal review before release |
+| Infrastructure | ✅ **Implemented and verified (revision 3)**; provider final after Q-06 approval; production items deferred (Q-25, Q-26) |
 | Testing strategy | ✅ Ready, pending approval; T-STORE suite defines the provider acceptance bar |
 | Requirement wording | ⚠️ Q-33 (High) — DOC-006 names MinIO |
 
 **Overall: NOT READY.**
 
-- **Remaining blocker:** the **Q-06 provider selection**. The next action is approval to run the evaluation spike (§10 Step 1).
+- **Remaining blocker:** the **Q-06 provider approval**, which affects Phase 8 only. The evaluation is complete (revision 3).
 - **High items to settle before the phases they affect:** Q-33, Q-26, Q-07, Q-08, Q-09, Q-15, Q-16, Q-18 (and Q-10 before the frontend).
 - **Medium items from the approved decisions:** Q-30, Q-31, Q-32, Q-34, Q-35. Each has a proposed answer that the design already implements; a different answer needs only local edits.
 

@@ -2,7 +2,10 @@
 
 **Status:** PROPOSED (revised 2026-12-03) — awaiting approval of the revision. Nothing is created or started until approval (IMPLEMENTATION_PLAN Phase 3).
 
-- **The object-store provider is not yet selected** (Q-06: direction approved, evaluation pending — DOCUMENT_STORAGE_DESIGN §13). This document therefore describes a provider-neutral `objectstore` service. Provider-specific settings are filled in after selection.
+- **Object-store provider:**
+  - Evaluated on 2026-12-04. SeaweedFS 4.56 is recommended, **awaiting product-owner approval** (OBJECT_STORE_EVALUATION.md).
+  - The design below stays provider-neutral. The development stack runs SeaweedFS **provisionally** (§5).
+- **Implementation status (2026-12-04):** everything in §15 is implemented and verified by automated tests (INFRASTRUCTURE_VERIFICATION.md). The backend and frontend services are not built yet.
 
 **Target development machine:** Windows 11, 16 GB RAM, Docker Desktop (WSL 2 backend).
 
@@ -14,9 +17,9 @@
 |---|---|---|---|
 | `postgres` | `abhilekh` and `keycloak` databases | Required | default |
 | `keycloak` | Identity provider | Required | default |
-| `objectstore` | S3-compatible object store (provider per Q-06) | Required | default |
-| `objectstore-init` | One-shot: buckets, Object Lock, lifecycle, identities and policies, dev encryption. Written with the provider's admin tooling or standard S3 calls | Required | default (exits after it runs) |
-| `clamav` | Malware scanning daemon | Optional (Q-08) | `scan` profile |
+| `objectstore` | S3-compatible object store (provider per Q-06; SeaweedFS provisional) | Required | `storage` profile until Q-06 is approved |
+| `objectstore-init` | One-shot: buckets, Object Lock, lifecycle, identities and policies, dev encryption. Written with the provider's admin tooling or standard S3 calls | Required | Provisionally a host script: `tools/storage-conformance` `PROVIDER=dev npm run setup` (idempotent) |
+| `clamav` | Malware scanning daemon | **Required in CI, staging, production** (Q-08); optional in everyday local development | `scan` profile |
 | `backend` | NestJS API | Required | `app` profile (developers usually run it on the host) |
 | `frontend` | Next.js BFF | Frontend phase | not in the backend phases |
 | `redis` | — | **Not included** (AD-11, Q-23) | — |
@@ -29,8 +32,8 @@ Floating tags (`latest`, `17`, `26`) are forbidden. Each image is pinned by **ex
 |---|---|---|
 | PostgreSQL | `postgres:17.x-alpine` (latest 17.x patch at Phase 3) | Needs ≥ 15. Keycloak 26 supports PostgreSQL 17. PostgreSQL License |
 | Keycloak | `quay.io/keycloak/keycloak:26.x` (latest 26.x patch at Phase 3) | Apache 2.0. Pin the exact patch |
-| Object store | **Determined by the Q-06 evaluation** | Must be an actively maintained, published image. **No unmaintained MinIO community image; no self-built MinIO** (product-owner decision). AGPLv3 images only after licence approval |
-| ClamAV | `clamav/clamav:1.4.x` (LTS line) | **GPLv2.** Runs as a separate process with no linking. Licence acceptance needs confirming (Q-34). Freshclam runs in the container; signatures go in a volume |
+| Object store | **Recommended: `chrislusf/seaweedfs:4.56@sha256:01e431db…`** (Apache-2.0), awaiting approval | Must be an actively maintained, published image. **No unmaintained MinIO community image; no self-built MinIO** (product-owner decision). AGPLv3 images only after licence approval |
+| ClamAV | **`clamav/clamav:1.4.7@sha256:55e069d5…`** (LTS line, pinned) | **GPLv2** (Q-34 accepted: separate process, no linking). Licence texts kept in `third_party/licenses/clamav-1.4.7/`. Distribution and signature-database terms: ⚖ legal review before release (THIRD_PARTY_LICENSES.md). Freshclam runs in the container; signatures in volume `clamav_db` |
 | Node.js (backend image) | `node:24.x-bookworm-slim` | Node 24 LTS. Pin the patch |
 
 ## 3. PostgreSQL configuration
@@ -41,6 +44,12 @@ Floating tags (`latest`, `17`, `26`) are forbidden. Each image is pinned by **ex
   - role `keycloak` (LOGIN, owns database `keycloak`);
   - `REVOKE ALL ON DATABASE abhilekh FROM PUBLIC`; `REVOKE CREATE ON SCHEMA public FROM PUBLIC`;
   - `ALTER DEFAULT PRIVILEGES FOR ROLE abhilekh_owner IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO abhilekh_app` and `GRANT USAGE, SELECT ON SEQUENCES TO abhilekh_app`. **DELETE and TRUNCATE are never granted** (AD-10).
+- **Q-28 additions (implemented):** `infra/postgres/init/02-databases.sh` is idempotent and can be re-run on an existing volume.
+  - It creates `abhilekh_shadow`, Prisma's shadow database: owner only, and the app cannot connect.
+  - It creates `abhilekh_test`, with the same grants as `abhilekh`.
+  - It revokes PUBLIC's default CONNECT on `postgres` and `template1`.
+  - `abhilekh_owner` keeps **no** `CREATEDB`.
+  - Prisma 7.10.1 configuration is in `database/prisma.config.ts`. The CLI runs as `abhilekh_owner`; the runtime uses `@prisma/adapter-pg` as `abhilekh_app`.
 - Table-specific narrowing (append-only and immutable tables, column-level INSERT/UPDATE grants on `audit_events` and `document_access_grants`) is done **in migrations**, so it is versioned with the schema.
 - Configuration (dev):
   - `shared_buffers=256MB`, `max_connections=50`
@@ -72,7 +81,14 @@ Floating tags (`latest`, `17`, `26`) are forbidden. Each image is pinned by **ex
 
 ## 5. Object-store configuration (provider-neutral)
 
-What `objectstore-init` must establish, **idempotently**, whatever the provider. The exact commands are written after selection.
+What `objectstore-init` must establish, **idempotently**, whatever the provider.
+
+**Implemented provisionally for SeaweedFS** (`tools/storage-conformance/src/setup.js`, `PROVIDER=dev`):
+- items 1–3, 5 and 6 below;
+- identities stored in the filer through `weed shell`, with allow-only IAM policies;
+- the gateway is bootstrapped with admin credentials, so it never runs in unauthenticated "allow-all" mode.
+
+Item 4 (dev SSE) is not configured. Q-05 production relies on volume encryption.
 
 1. Create `abhilekh-evidence` **with Object Lock enabled at creation** (this also enables versioning).
 2. Set the default retention on `abhilekh-evidence` to **GOVERNANCE** for the Q-18 period.
@@ -117,7 +133,7 @@ Dev port bindings, **all bound to `127.0.0.1`**:
 | objectstore admin console (if any) | provider default, localhost only |
 | backend | 3000 |
 
-ClamAV is not published at all.
+ClamAV is not published in staging or production. **In development** it is published on `127.0.0.1:3310`, because the backend runs on the host (like postgres).
 Production: only the reverse proxy publishes 443. Backend and Keycloak are reached through the proxy. **The object store is never published.**
 
 ## 8. Environment variables
@@ -166,8 +182,8 @@ Production adds WAL archiving. A restore drill is performed before V1 release (T
 |---|---|
 | postgres | `pg_isready -U abhilekh_owner -d abhilekh` |
 | keycloak | `GET /health/ready` on the management port (9000 inside the container) |
-| objectstore | The provider's readiness endpoint, or an authenticated `HeadBucket` from `objectstore-init` |
-| clamav | `clamdcheck` / `PING` |
+| objectstore | Dev (SeaweedFS): unsigned `GET /` must return 403. **Backend readiness must also do an authenticated read**, because SeaweedFS can answer 500/503 for a few seconds after start (OBJECT_STORE_EVALUATION §4.2) |
+| clamav | `clamdcheck.sh` (PING → PONG); start period 300 s |
 | backend | `GET /api/v1/health/ready` |
 
 `depends_on` uses `condition: service_healthy`. The backend waits for postgres, keycloak and objectstore, and for `objectstore-init` to complete successfully.
@@ -178,17 +194,17 @@ Production adds WAL archiving. A restore drill is performed before V1 release (T
 |---|---|
 | postgres | 512 MiB |
 | keycloak | 1 GiB |
-| objectstore | ≤ 1 GiB target (evaluation criterion M8) |
-| clamav (optional) | 2 GiB (signature reload peaks) |
+| objectstore | **1.5 GiB** (SeaweedFS measured: idle about 205 MiB, peak 959 MiB) |
+| clamav | **3 GiB** limit (measured about 950 MiB with signatures loaded; reload briefly holds two copies) |
 | backend (if containerized) | 512 MiB |
-| **Total** | **~3 GiB without ClamAV, ~5 GiB with it** |
+| **Total** | **~3.5 GiB without ClamAV, ~6.5 GiB limits with it** (measured idle use of all four services: about 1.7 GiB) |
 
 Recommended `%UserProfile%\.wslconfig`: `memory=8GB`, `processors=4`.
 
 ## 12. Local development workflow
 
 1. Copy `infra/.env.example` → `infra/.env` and `backend/.env.example` → `backend/.env`, then fill in local values.
-2. `docker compose up -d` (add `--profile scan` for ClamAV).
+2. `docker compose --profile storage --profile scan up -d` (drop a profile to skip that service). On an existing database volume, run `02-databases.sh` once (infra/README.md).
 3. `npm run db:migrate` (runs `prisma migrate deploy` with `MIGRATION_DATABASE_URL`) → `npm run db:seed:reference` → `npm run db:seed:dev` (synthetic data, refuses to run unless `APP_ENV=development`).
 4. `npm run bootstrap:super-admin -- --username … --email …` (once).
 5. `npm run start:dev`.
@@ -224,3 +240,18 @@ The backend refuses to start if any of these fail:
 - the OIDC discovery document cannot be fetched.
 
 **Shutdown:** `docker compose stop` sends SIGTERM. The backend drains in-flight requests (30 s), then PostgreSQL shuts down cleanly. Never `docker compose down -v` on anything but disposable dev data: `-v` deletes volumes.
+
+## 15. Implementation status (2026-12-04)
+
+| Item | Status |
+|---|---|
+| PostgreSQL 17.12, roles, `abhilekh` / `abhilekh_test` / `abhilekh_shadow` / `keycloak` | **Implemented and verified** (T-DB, T-INT) |
+| Prisma 7.10.1 configuration, baseline migration (`audit_events`), drift check | **Implemented and verified** (T-DB-01…12) |
+| Keycloak 26.8.2 realm, clients, service account | **Implemented and verified** (T-INT-04; earlier 19 realm checks) |
+| ClamAV 1.4.7 `scan` profile, fail-closed policy, macro flagging, definition freshness | **Implemented and verified** (T-SCAN, T-INT-06…08) |
+| Object store (SeaweedFS, `storage` profile) with buckets, Object Lock, lifecycle, identities | **Implemented provisionally and verified** (T-STORE, T-INT-05…09). **Provider pending approval** |
+| Staging expiry actually happening (lifecycle worker) | **Not verified** (24-hour minimum; 48-hour soak required before production) |
+| Networks, loopback-only ports, persistence across restarts, secrets not in Git | **Verified** (T-INT-02, -03, -10, -12) |
+| `objectstore-init` as a Compose one-shot | Deferred until Q-06 approval (a host script is used meanwhile) |
+| `backend` service, `.env.example` for the backend | Not started (backend phase) |
+| Production hardening: TLS, `internal: true` data network, encrypted volumes, WAL archiving | Deferred to deployment (Q-25, Q-26) |

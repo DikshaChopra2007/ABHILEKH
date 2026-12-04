@@ -4,7 +4,6 @@
 // and lifecycle use the standard S3 API (see src/setup.js).
 const { execFileSync } = require('node:child_process');
 
-const USERS = ['admin', 'app', 'ops', 'opsnb', 'backup'];
 
 function shell(cfg, commands, container = cfg.container) {
   const out = execFileSync('docker', ['exec', '-i', container, 'weed', 'shell'], {
@@ -25,7 +24,9 @@ function writeFileInContainer(cfg, file, content) {
 function ensureIdentities(cfg) {
   const { out } = shell(cfg, ['s3.user.list']);
   const cmds = [];
-  for (const u of USERS) {
+  // Admin first, so authentication keeps working when the filer takes over.
+  const users = ['admin', ...Object.keys(cfg.identities).filter((u) => u !== 'admin')];
+  for (const u of users) {
     if (new RegExp(`\\b${u}\\b`).test(out)) continue;
     const c = cfg.identities[u];
     cmds.push(`s3.user.create -name=${u} -access_key=${c.accessKeyId} -secret_key=${c.secretAccessKey}`);

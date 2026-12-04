@@ -1,6 +1,10 @@
 # ABHILEKH V1 — Audit and Security Design
 
 **Status:** REVISED 2026-12-03 after approval of Q-01–Q-06 — awaiting approval of the revised design.
+**Implementation status (2026-12-04):**
+- The audit-table protection in §2.6 is **implemented and verified** in the baseline migration (`database/prisma/migrations/`), by tests T-DB-05…11 run as the real `abhilekh_app` role.
+- Malware scanning (§7) is **implemented and verified** in the infrastructure (T-SCAN, T-INT). The backend does not exist yet.
+- Results: INFRASTRUCTURE_VERIFICATION.md.
 **Honesty statement (PRD §5.3):** V1 audit records are stored in an append-only PostgreSQL table, protected against modification by the application and by ordinary users. **They are not cryptographically tamper-evident or immutable.** A database superuser or operator can alter them. Tamper evidence (hash chaining, external anchoring or WORM export) is planned for V2.
 
 ---
@@ -79,9 +83,10 @@ Keycloak performs login, so the backend cannot observe password or OTP failures.
 | Layer | Control |
 |---|---|
 | API | No endpoint creates, updates or deletes audit events. Only `GET` with `audit:read` (AUDITOR, Q-15) |
-| Application role | `abhilekh_app` has `SELECT, INSERT` on `audit_events` (and INSERT on all columns except `id` and `occurred_at`). No `UPDATE`, `DELETE` or `TRUNCATE` |
-| Trigger | `BEFORE UPDATE OR DELETE ON audit_events` → `RAISE EXCEPTION`. Also active for the owner role, unless the trigger is explicitly disabled (which shows up in the DB logs) |
-| Statement-level | `BEFORE TRUNCATE` trigger raising an exception |
+| Application role | `abhilekh_app` has `SELECT` and a column-level `INSERT` on `audit_events` (every column except `id`, which is `GENERATED ALWAYS`). No `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES` or `TRIGGER`, and no access to the identity sequence. **Verified:** each of these, plus DROP, ALTER, DISABLE TRIGGER, CREATE, `SET ROLE` and `session_replication_role`, is refused with SQLSTATE 42501/428C9 (T-DB-07). `abhilekh_app` cannot connect to any other database (T-DB-10) |
+| Event time | Trigger `audit_events_set_occurred_at` (`BEFORE INSERT`) overwrites `occurred_at` with the database clock, so a client-supplied time is never stored (T-DB-07b). It replaces the earlier "no INSERT on `occurred_at`" grant, which is incompatible with Prisma 7 (DATABASE_DESIGN §4.17) |
+| Trigger | `audit_events_append_only`: `BEFORE UPDATE OR DELETE ON audit_events` → `RAISE EXCEPTION`. Also active for the owner role, unless the trigger is explicitly disabled. **Verified for the owner** (T-DB-09). Note: the dev PostgreSQL logs DDL only if `log_statement=ddl`, which is a production setting (INFRASTRUCTURE_DESIGN §3) |
+| Statement-level | `audit_events_no_truncate`: `BEFORE TRUNCATE` trigger raising an exception (verified, T-DB-09) |
 | Separation | Migrations run as `abhilekh_owner`. Superuser credentials are not available to the application |
 | Read audit | Every audit query is itself audited |
 | Retention | Indefinite in V1. No purge path exists in the application |
@@ -141,12 +146,14 @@ The limitations of volume-level encryption are listed precisely in DOCUMENT_STOR
 |---|---|
 | Disguised executables or HTML | Allow-list + magic bytes + structural checks + stored detected type; no inline rendering except PDF/JPEG/PNG; `nosniff` |
 | Polyglot / script-bearing PDF | Served with `CSP: sandbox`; the frontend uses PDF.js with scripting disabled |
-| Macro malware (DOC, renamed DOCM) | `vbaProject.bin` rejection for DOCX; DOC always served as an attachment; ClamAV (Q-08) |
-| Zip bomb | No decompression at all; central-directory ratio and entry-count limits |
+| Macro malware (DOC, renamed DOCM) | `vbaProject.bin` rejection for DOCX (format rule, Q-07). DOC always served as an attachment. ClamAV (Q-08): macro documents that scan clean are **kept, flagged and never previewed**, and are not treated as malware. Any malware signature rejects them (DOCUMENT_STORAGE_DESIGN §3.1) |
+| Zip bomb | Without scanning: central-directory ratio and entry-count limits. **With scanning:** member sizes are *measured* under a hard inflate cap, because ClamAV 1.4.7 silently skips oversized members and header sizes can be forged (INFRASTRUCTURE_VERIFICATION §3.3) |
+| Files that cannot be fully scanned | Encrypted content, scan-limit hits, timeouts and the clamd size limit are all rejected as `SCAN_INCOMPLETE`, never treated as clean |
+| Stale virus definitions | Warn above `SCAN_DEFS_WARN_HOURS` (24 h); reject uploads, failing closed, above `SCAN_DEFS_REJECT_HOURS` (72 h) |
 | Path traversal and key injection | UUID-only keys; the filename is display metadata only |
 | Header injection via filename | CR/LF and quotes stripped; RFC 5987 encoding |
 | Oversized or slow uploads (DoS) | Size cap, streaming counter, per-user and global upload concurrency limits, request timeout, rate limit |
-| Malware distribution | `SCAN_MODE=required` → fail closed. If scanning is not adopted, `scan_status = NOT_SCANNED` is shown to users, and the limitation is documented. **ClamAV cannot guarantee detection.** It is a mitigation, not a guarantee |
+| Malware distribution | `SCAN_MODE=required` in CI, staging and production (Q-08, approved) → fail closed when clamd is unreachable, errors or is killed mid-scan (verified T-SCAN-12/15/17, T-INT-08). `SCAN_MODE=disabled` exists only for local development and records `NOT_SCANNED`, never "clean". **ClamAV cannot guarantee detection.** It is a mitigation, not a guarantee |
 
 ## 8. Secure error handling (API-007)
 

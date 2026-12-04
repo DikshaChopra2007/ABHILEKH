@@ -2,8 +2,13 @@
 
 **Status:** PROPOSED (revised 2026-12-03) — awaiting approval of the revision.
 
-- **Decided:** Q-05 (encryption at rest: Option C in production, A in development, B in V2), Q-06 direction (**Option D:** an actively maintained S3-compatible object store with versioning and Object Lock).
-- **Open:** the **provider selection** under Q-06 (§13), Q-07 (limits and formats), Q-08 (malware scanning), Q-09 (preview), Q-14 (duplicates), Q-18 (Object Lock retention), Q-21 (no deletion), Q-33 (requirement wording).
+- **Decided:**
+  - Q-05: encryption at rest uses Option C in production, A in development and B in V2.
+  - Q-06 direction: **Option D**, an actively maintained S3-compatible object store with versioning and Object Lock.
+  - Q-08: ClamAV scanning is required in CI, staging and production, fails closed, and flags macros (§3.1).
+- **Evaluated, awaiting approval:** the Q-06 **provider**. SeaweedFS 4.56 is recommended; see §13.5 and OBJECT_STORE_EVALUATION.md.
+- **Open:** Q-07 (limits and formats), Q-09 (preview), Q-14 (duplicates), Q-18 (Object Lock retention), Q-21 (no deletion), Q-26 (public cloud), Q-33 (requirement wording).
+- **Implementation status (2026-12-04):** buckets, identities, policies, Object Lock, lifecycle and scanning are implemented and verified in the development infrastructure (INFRASTRUCTURE_VERIFICATION.md). The backend `storage` module is not implemented yet.
 
 **Terminology.** "**Object store**" means the S3-compatible object storage service selected under Q-06. The design depends only on the standard S3 API features listed in §13.2, never on vendor-specific APIs. Bucket, identity and policy names below are logical; their provider-specific configuration is written once the provider is chosen.
 
@@ -47,8 +52,30 @@
 | V5 | Streaming byte cap, SHA-256, first 64 KiB captured | While streaming to staging | 413 (abort multipart) |
 | V6 | Magic-byte signature matches extension | After streaming | 415 `FILE_SIGNATURE_MISMATCH` |
 | V7 | Structural checks (ZIP / CFB / PNG) via ranged reads of the staged object | After streaming | 415 `FILE_STRUCTURE_INVALID` |
-| V8 | Malware scan (if `SCAN_MODE=required`) | After V7 | 422 `MALWARE_DETECTED` (audited, object left to expire) / 503 `SCAN_UNAVAILABLE` |
+| V8 | Malware scan (`SCAN_MODE=required` outside local development; §3.1) | After V7 | 422 `MALWARE_DETECTED` / 422 `SCAN_INCOMPLETE` (staging object deleted, audited) / 503 `SCAN_UNAVAILABLE` (fail closed) |
 | V9 | Duplicate check: same `sha256` already exists in this case (Q-14) | Before commit | Proposed: **warn, do not block** |
+
+### 3.1 Malware scanning rules (Q-08, approved; implemented and verified 2026-12-04)
+
+The reference implementation and tests are in `tools/scan-conformance/`. Results: INFRASTRUCTURE_VERIFICATION §3.
+
+| Scan result | Outcome |
+|---|---|
+| Clean, no macros | Accept |
+| Clean, **macros present**: structural detection (`vbaProject.bin`, OLE2 `VBA`/`Macros` storages, ODF `Basic/`) or ClamAV's macro heuristic | **Accept, flag `macro_present`, never preview** (download only). Not treated as malware |
+| Malware signature (also when macros are present) | Reject `MALWARE_DETECTED` |
+| Not fully scanned (Heuristics.Limits.Exceeded/Encrypted, timeout, size limit, ZIP limits below) | Reject `SCAN_INCOMPLETE`: never treated as clean |
+| clamd unavailable, erroring, or definitions older than `SCAN_DEFS_REJECT_HOURS` (default 72) | Reject 503 `SCAN_UNAVAILABLE` (fail closed); warn after `SCAN_DEFS_WARN_HOURS` (default 24) |
+
+- **ZIP-container limits are measured, not declared.**
+  - *Why:* ClamAV 1.4.7 silently skips ZIP members above `MaxFileSize`/`MaxScanSize` and answers OK (INFRASTRUCTURE_VERIFICATION §3.3).
+  - *What the scan step does:* it inflates every member of a ZIP-based upload under a hard cap: member ≤ 101 MiB, total ≤ 400 MiB, ≤ 10,000 entries, nesting ≤ 4.
+  - *Failures:* it rejects encrypted members and unreadable or ZIP64 containers.
+  - *Effect on V7:* this supersedes the V7 "declared size" zip-bomb guard whenever scanning is enabled. Header sizes can be forged.
+- **Interaction with Q-07.**
+  - The macro rule applies to **formats that Q-07 accepts**.
+  - A legacy DOC with macros is accepted, flagged and never previewed.
+  - A DOCX that contains `vbaProject.bin` (a renamed DOCM) is still rejected at V7 as a format mismatch, as above, unless Q-07 decides otherwise.
 
 Every failure from V3 onwards is audited as `document.upload` / `document.version_create` with outcome `FAILURE` and a `reason_code`.
 
@@ -213,6 +240,10 @@ Authorization and audit come first (SYSTEM_ARCHITECTURE §8, AUTHORIZATION_DESIG
   2. Restore the evidence bucket. Object Lock must be enabled on the **target** bucket before restoring.
   3. Run reconciliation and expect **zero missing objects**.
   4. Verify the SHA-256 of a random sample against `document_versions.sha256`.
+  5. **Re-map version IDs.** An S3 store assigns new version IDs when objects are restored; verified in T-STORE-10 on both candidates.
+     - Each evidence key holds exactly one version (the keys are per-version UUIDs), so `(bucket, key)` stays the locator.
+     - The restore writes a manifest `key → source version ID → restored version ID, SHA-256`.
+     - `document_versions.storage_object_version_id` is rewritten from that manifest. `document_versions` is immutable (trigger), so this is the documented **restore-only** owner procedure (trigger disabled inside one transaction, re-enabled, audited). It is rehearsed in the restore drill. Alternatively, the restore re-establishes the IDs by keeping the original store's data volume.
 - RPO and RTO targets are not defined in the sources (Q-25).
 
 ## 12. Original-evidence preservation summary
@@ -226,7 +257,7 @@ Authorization and audit come first (SYSTEM_ARCHITECTURE §8, AUTHORIZATION_DESIG
 | Silent corruption | SHA-256 stored at ingest; V2 verification; backups; provider bit-rot protection where available (§13.2 S3) |
 | Privileged operator abuse | Separate ops credentials; governance-bypass deletes only through a documented manual procedure. **Not fully preventable in V1**, which is stated honestly; COMPLIANCE mode or external anchoring are V2 options (Q-18) |
 
-## 13. Object-store provider selection (Q-06 — direction approved, selection pending)
+## 13. Object-store provider selection (Q-06 — evaluated 2026-12-04; recommendation awaiting approval)
 
 ### 13.1 Constraints from the product-owner decision
 
@@ -286,3 +317,17 @@ Feature claims are **to be verified** by the conformance suite; nothing here is 
 4. Recommend one provider for product-owner approval. The selection closes Q-06.
 
 The conformance suite is then **kept in CI** against the selected provider, so a provider upgrade or replacement is re-verified automatically.
+
+### 13.5 Outcome (2026-12-04)
+
+The spike ran on the two candidates that passed the desk review: **SeaweedFS 4.56** and **RustFS 1.0.7**. Full report: `OBJECT_STORE_EVALUATION.md`.
+
+- Both passed every conformance test (T-STORE-01…16; 53 tests, repeated 3–4 times): M1–M5, M7 and M9.
+- **Recommended: SeaweedFS**, under the approved rule "prefer SeaweedFS if both pass and its permission model meets the requirements without workarounds". Its standard IAM policies met every permission requirement.
+- Conditions before production:
+  - 1.5 GiB memory limit (the peak was 959 MiB);
+  - stronger readiness checks and bounded retries of idempotent reads (transient HTTP 500/503 for seconds after a restart);
+  - the admin/worker lifecycle scheduler, demonstrated by a 48-hour expiry soak;
+  - the anti-"allow-all" bootstrap guard.
+- RustFS is the documented alternative. It had better restart behaviour and lower memory, but it is a younger project.
+- The development stack runs SeaweedFS **provisionally** (Compose profile `storage`) until the product owner approves.

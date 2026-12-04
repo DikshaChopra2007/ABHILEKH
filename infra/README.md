@@ -14,8 +14,12 @@ during development. The design is in
 |---|---|---|---|
 | `postgres` | `postgres:17.12-alpine` | `127.0.0.1:5432` | Two databases: `abhilekh` (application) and `keycloak` |
 | `keycloak` | `quay.io/keycloak/keycloak:26.8.2` | `127.0.0.1:8080` | OIDC identity provider; realm `abhilekh` |
-| object store | — | — | **Not configured yet.** The provider is still to be selected (Q-06). See "Open items" |
-| ClamAV | — | — | Not added yet (Q-08, Q-34) |
+| `objectstore` (profile `storage`) | `chrislusf/seaweedfs:4.56` | `127.0.0.1:9000` | S3-compatible object store. **PROVISIONAL**: SeaweedFS is recommended by the Q-06 evaluation but not yet approved for production |
+| `clamav` (profile `scan`) | `clamav/clamav:1.4.7` (LTS) | `127.0.0.1:3310` | Malware scanning daemon (Q-08). Optional for everyday local work; required in CI, staging and production |
+
+Profiles: `docker compose up -d` starts only PostgreSQL and Keycloak. Add
+`--profile storage` and/or `--profile scan` for the others (about 1 GiB of RAM for
+ClamAV's signatures).
 
 The NestJS backend is not containerized yet. In development it runs on your
 computer and connects to these services through the ports above.
@@ -61,6 +65,19 @@ computer and connects to these services through the ports above.
 | `abhilekh_owner` | Own the `abhilekh` database and schema; run migrations | Create databases or roles |
 | `abhilekh_app` | `SELECT`, `INSERT`, `UPDATE` on tables the owner creates | `DELETE`, `TRUNCATE`, `DROP`, `CREATE`; connect to `keycloak` (AD-10) |
 | `keycloak` | Own the `keycloak` database | Connect to `abhilekh` |
+
+Databases: `abhilekh` (development), `abhilekh_test` (automated tests; same grants
+as `abhilekh`), `abhilekh_shadow` (Prisma's scratch database; `abhilekh_app` cannot
+connect) and `keycloak`. Application roles cannot connect to the `postgres` or
+`template1` maintenance databases either.
+
+`postgres/init/02-databases.sh` creates the test and shadow databases. It runs
+automatically on a new volume. On an existing volume, run it by hand. It is
+idempotent and never drops anything:
+
+```powershell
+docker compose exec -T postgres sh /docker-entrypoint-initdb.d/02-databases.sh
+```
 
 Every login needs a SCRAM-SHA-256 password, including inside the container. There
 is no `trust` authentication.
@@ -112,7 +129,9 @@ editing.
 ## Everyday commands (run from the repository root)
 
 ```powershell
-docker compose up -d                      # start (creates containers if needed)
+docker compose --profile storage --profile scan up -d   # the full V1 infrastructure
+docker compose up -d                      # PostgreSQL + Keycloak only
+docker compose --profile storage --profile scan stop    # stop everything; keeps data
 docker compose ps                         # status and health
 docker compose logs -f keycloak           # follow logs (Ctrl+C to stop following)
 docker compose logs --since 10m postgres  # recent logs
@@ -142,13 +161,48 @@ Useful URLs:
   local data**, including Keycloak's configuration.
 - `docker compose down` without `-v` is safe: it removes containers and networks only.
 
+## Object store (provisional) — first-time setup
+
+```powershell
+docker compose --profile storage up -d objectstore
+cd tools/storage-conformance; npm ci; $env:PROVIDER = "dev"; npm run setup; cd ../..
+```
+
+The setup creates the identities `admin`, `app`, `ops` and `backup` with
+allow-only IAM policies, plus:
+
+- `abhilekh-evidence`: Object Lock, default GOVERNANCE retention of 1 day until
+  Q-18 fixes the period;
+- `abhilekh-staging`: lifecycle rule that expires objects and incomplete uploads
+  after 1 day.
+
+It is idempotent. Until Q-06 is approved, it replaces the `objectstore-init`
+one-shot service of the design.
+
+## Database migrations (Prisma 7.10.1, `database/`)
+
+```powershell
+cd database; npm ci; npm run generate     # once (generated client is git-ignored)
+npx prisma migrate status                 # as abhilekh_owner (prisma.config.ts reads ../.env)
+npx prisma migrate deploy                 # apply migrations to "abhilekh"
+npm run drift                             # migrations vs schema must be identical (exit 0)
+npm test                                  # T-DB suite on abhilekh_test, as the REAL abhilekh_app role
+```
+
+## Verification suites
+
+```powershell
+cd tools/scan-conformance; npm run test:unit; npm run test:live; npm run test:outage   # ClamAV (needs --profile scan)
+cd tools/infra-check; npm ci; npm test                                                  # end-to-end (needs every profile)
+cd tools/storage-conformance; $env:PROVIDER="seaweedfs"; npm run run-all -- 3            # Q-06 evaluation stack
+```
+
 ## Open items
 
 | Item | Status |
 |---|---|
-| Object store (`objectstore`, `objectstore-init`) | **Deferred by the product owner** until the Q-06 evaluation selects a provider. A placeholder comment marks its place in `docker-compose.yml`. The MinIO community image must not be used |
-| ClamAV (`scan` profile) | Waiting on Q-08 and Q-34 |
-| Prisma shadow database and `abhilekh_test` | Decided in the Prisma spike (Q-28). `abhilekh_owner` deliberately has no `CREATEDB` |
+| Object store provider | **Awaiting approval** (OBJECT_STORE_EVALUATION.md). SeaweedFS runs provisionally. The MinIO community image must not be used |
+| ClamAV licence and definitions terms | ⚖ Legal review before any release or distribution (THIRD_PARTY_LICENSES.md) |
 | Bootstrap Keycloak admin | Replace with a named administrator before any shared use (runbook) |
 | WSL memory | Docker currently gets about 8 GB. Optionally cap it in `%UserProfile%\.wslconfig` (`memory=8GB`, `processors=4`) |
 
@@ -159,3 +213,8 @@ Useful URLs:
   suggested `infra/.env.example`.
 - The `kc-admin-api` client scope on `abhilekh-backend-admin` is not in the
   design. It is required by Keycloak 26.8 (see above).
+- ClamAV is published on `127.0.0.1:3310` in development, because the backend
+  runs on the host. The design says ClamAV is not published, and that still holds
+  for staging and production.
+- The object store is behind the opt-in `storage` profile, not in the default
+  profile, until the provider is approved.

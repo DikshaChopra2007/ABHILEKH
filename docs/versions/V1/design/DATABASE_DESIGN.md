@@ -1,6 +1,10 @@
 # ABHILEKH V1 — Database Design
 
 **Status:** PROPOSED (revised 2026-12-03 after the Q-01…Q-06 decisions) — awaiting approval of the revision. This document is the design. The Prisma schema and migrations are written only after approval (IMPLEMENTATION_PLAN Phase 2 gate).
+**Implementation status (2026-12-04, Q-28):**
+- Prisma 7.10.1 is configured in `database/`.
+- Only the infrastructure baseline migration exists: `audit_events` (§4.17) with its triggers and grants. It is verified by the T-DB suite.
+- All other tables wait for the Phase 2 gate.
 **DBMS:** PostgreSQL 17 (exact patch pinned in INFRASTRUCTURE_DESIGN §2). Version 15 or later is required for `UNIQUE NULLS NOT DISTINCT`.
 **Toolkit:** Prisma ORM and Prisma Migrate (see §6 for what Prisma cannot express).
 
@@ -551,7 +555,7 @@ Indexes and uniqueness:
 |---|---|---|---|---|
 | id | bigint identity | NN | — | PK. Monotonic order |
 | event_id | uuid | NN | gen_random_uuid() | UQ. External identifier |
-| occurred_at | timestamptz(3) | NN | now() | **Set by the database only.** The app role has no INSERT privilege on this column (column-level GRANT) |
+| occurred_at | timestamptz(3) | NN | now() | **Set by the database only.** The trigger `audit_events_set_occurred_at` overwrites any client value with `now()`. *Revised 2026-12-04 (Q-28 spike):* originally a column-level grant withheld this column, but Prisma 7 fills `@default(now())` on the client, so every Prisma insert would fail. A DB-generated default instead causes permanent migration drift. The trigger gives the same guarantee (T-DB-07b) |
 | actor_type | actor_type | NN | — | CK `actor_type <> 'SYSTEM' OR actor_user_id IS NULL` |
 | actor_user_id | uuid | NULL | — | **No FK** (see below) |
 | actor_subject | varchar(255) | NULL | — | Keycloak `sub`. Present even for unprovisioned identities |
@@ -614,7 +618,15 @@ Prisma models map one-to-one to the tables above. Prisma cannot express the foll
 6. Role GRANTs and REVOKEs, including column-level grants.
 7. The `pg_trgm` extension and GIN trigram indexes. Prisma may support the index form through `type: Gin` and `ops: raw(...)`; this is checked in the spike.
 
-**Verification spike, before the first migration (Q-28):** confirm with the chosen Prisma major version that `prisma migrate diff` / `migrate dev` does **not** try to drop or recreate any of the objects above, and settle how to keep them stable if it does: drift is detected by a CI check, and objects are recreated idempotently in the migration. The circular `documents` ↔ `document_versions` relation needs named relations in Prisma (`DocumentCurrentVersion`, `DocumentVersions`).
+**Spike result (Q-28, done 2026-12-04 with Prisma 7.10.1; INFRASTRUCTURE_VERIFICATION §4):**
+
+- CHECK constraints, partial and functional unique indexes, `DEFERRABLE` FKs, GIN trigram indexes, triggers, grants, extensions, and an identity column replacing `BIGSERIAL` are all left alone by `migrate diff` / `migrate dev`. No drift.
+- **One hazard:** a plain-column unique index **not declared** in the Prisma schema (for example a hand-written `NULLS NOT DISTINCT` index) is **dropped** by the next generated migration.
+  - **Rule:** declare every such index with `@@unique([...], map: "<exact name>")`, and keep the `NULLS NOT DISTINCT` SQL hand-written.
+- Defaults that only the database may set use a `BEFORE INSERT` trigger (see `audit_events.occurred_at`), not a withheld column grant.
+- `npm run drift` and the T-DB suite (`database/test/`) run in CI on every migration.
+
+**Original spike description, before the first migration (Q-28):** confirm with the chosen Prisma major version that `prisma migrate diff` / `migrate dev` does **not** try to drop or recreate any of the objects above, and settle how to keep them stable if it does: drift is detected by a CI check, and objects are recreated idempotently in the migration. The circular `documents` ↔ `document_versions` relation needs named relations in Prisma (`DocumentCurrentVersion`, `DocumentVersions`).
 
 ## 7. Access patterns and indexing rationale
 
