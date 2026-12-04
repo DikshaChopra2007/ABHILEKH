@@ -83,7 +83,7 @@ Floating tags (`latest`, `17`, `26`) are forbidden. Each image is pinned by **ex
 
 What `objectstore-init` must establish, **idempotently**, whatever the provider.
 
-**Implemented provisionally for SeaweedFS** (`tools/storage-conformance/src/setup.js`, `PROVIDER=dev`):
+**Implemented provisionally for SeaweedFS** (`storage/` package: `npm run provision`, verified by `npm run provision:check` and T-OBJ-01). Buckets, versioning, lock and lifecycle use the standard S3 API; only identities and policies go through the provider adapter `storage/src/provision/providers/seaweedfs.ts`:
 - items 1–3, 5 and 6 below;
 - identities stored in the filer through `weed shell`, with allow-only IAM policies;
 - the gateway is bootstrapped with admin credentials, so it never runs in unauthenticated "allow-all" mode.

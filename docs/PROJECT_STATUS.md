@@ -23,7 +23,9 @@ Two items are **not final**:
 | Prisma spike (Q-28) | Hand-written SQL survives migrations. One hazard was found (an undeclared unique index is dropped) and has a tested mitigation | — | T-DB-12a/b |
 | Keycloak | Realm intact across restarts | 26.8.2 (digest-pinned) | T-INT |
 | ClamAV | `scan` profile; fail closed; 100 MiB uploads; EICAR, archive and macro-document cases; incomplete and unavailable scans rejected; definition freshness warns at 24 h and rejects at 72 h; archive limits measured before scanning (works around a ClamAV silent skip) | 1.4.7 LTS (digest-pinned) | T-SCAN-00…17, unit tests |
-| Object store (provisional) | SeaweedFS in the `storage` profile; staging and evidence buckets; least-privilege identities; versioning, Object Lock and lifecycle configured by an idempotent setup | 4.56 (digest-pinned) | T-STORE (dev), T-INT |
+| Object store (provisional) | SeaweedFS in the `storage` profile, persistent volume `abhilekh_objectstore_data`. `storage/` package: idempotent provisioning (`npm run provision`) of the evidence bucket (versioned, Object Lock GOVERNANCE default retention) and the staging bucket (unversioned, 1-day expiry), with separate allow-only `app`, `ops` and `backup` identities | 4.56 (digest-pinned); AWS SDK v3 3.1184.0 | T-OBJ-01, provision:check |
+| Evidence storage API (provider-neutral) | `storage/src/`: reads only `S3_*` settings. Streamed staging upload with SHA-256 and size cap; ranged reads; promote with atomic overwrite refusal (`If-None-Match: *`) and a verified retention lock; pinned reads only; startup readiness check; neutral error codes; fail closed when the store is down. Provider-specific code is confined to one provisioning adapter | — | U-01…05, T-OBJ-02…16 |
+| Storage recovery | Accidental delete marker recovered; backup identity re-hashes every version (restore manifest); store restart without data loss; orphan removal only by `ops` with governance bypass | — | T-OBJ-13…16; restore to a new bucket: T-STORE-10 |
 | Q-06 evaluation | SeaweedFS 4 × 53/53 and RustFS 3 × 53/53 conformance runs; restart and kill recovery; restore; memory measured | — | OBJECT_STORE_EVALUATION.md |
 | Integration | Loopback-only ports; networks; upload → scan → promote → audit; safe failure when the scanner or store is down; persistence across restarts; no secrets in Git | — | T-INT-01…12 |
 | Licences | Third-party record; ClamAV licence texts preserved | — | THIRD_PARTY_LICENSES.md |
@@ -32,16 +34,17 @@ Two items are **not final**:
 
 | Item | Gap | Next step |
 |---|---|---|
-| Staging-bucket expiry (lifecycle) | Configured and read back, but actual deletion was not observed (needs at least 24 h; SeaweedFS needs its scheduler) | 48-hour soak test before production (condition C-3) |
+| Staging-bucket expiry (lifecycle) | Configured and read back, but actual deletion was not observed (needs at least 24 h; SeaweedFS needs its scheduler) | 48-hour soak test before production (condition C-5) |
 | ClamAV macro heuristic | Only synthetic structures were used. ABHILEKH's own structural detector is verified; ClamAV's `AlertOLE2Macros` is not | Test with a benign real VBA sample |
 | ClamAV embedded-object limits | ZIP members are checked; other container formats rely on ClamAV | Extend the archive-limit checks if required |
-| SeaweedFS transient 500/503 after restart | No data loss, but clients see errors while the topology loads | Backend retry policy; condition C-2 |
+| Unconditional `PutObject` by the app identity (bug bypassing the store API) | Creates an extra version. Nothing is lost or altered: the original stays locked, and reads are pinned (T-OBJ-11) | Condition C-7: check policy-level `If-None-Match` enforcement on the approved provider; reconciliation flags multi-version keys |
+| SeaweedFS transient 500/503 after restart | No data loss, but clients see errors while the topology loads | Mitigated in `storage/` (SDK standard retries, fail-closed `UNAVAILABLE`, T-OBJ-16); condition C-4 |
 
 ## 3. Pending approval
 
 | Decision | Recommendation |
 |---|---|
-| **Q-06 object-store provider** | **SeaweedFS 4.56** with conditions C-1…C-6; RustFS 1.0.7 as the alternative; Ceph RGW as the enterprise fallback |
+| **Q-06 object-store provider** | **SeaweedFS 4.56** with conditions C-1…C-7; RustFS 1.0.7 as the alternative; Ceph RGW as the enterprise fallback |
 | ⚖ ClamAV legal review | Distribution model, signature-database terms, UnRAR licence |
 | Q-26 | Production hosting (decides whether AWS S3 is an option) |
 | Q-33, Q-07, Q-09, Q-18 (evidence retention period; dev uses 1 day), Q-30…Q-32, Q-35 | See IMPLEMENTATION_READINESS §9 |
@@ -72,6 +75,10 @@ docker compose --profile storage --profile scan stop
 
 ```powershell
 cd database; npm ci; npm run generate; npm run migrate:deploy; npm test; npm run drift
+```
+
+```powershell
+cd storage; npm ci; npm run provision; npm test
 ```
 
 ```powershell

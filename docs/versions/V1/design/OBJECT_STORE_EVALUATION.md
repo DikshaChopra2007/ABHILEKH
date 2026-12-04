@@ -146,6 +146,7 @@ The harness now verifies with a 120-second retry window and records the first-pa
 | C-4 | Transient 500/503 for several seconds after start (§4.2) | Stronger readiness check; bounded retries of idempotent reads in the backend |
 | C-5 | **Staging expiry is not automatic in the single process**: lifecycle runs as a scheduled job of the admin/worker components | **Not observed** (24-hour minimum). Required before production: deploy the admin/worker scheduler and pass a 48-hour soak showing expiry of objects and of incomplete multipart uploads |
 | C-6 | Restore assigns new version IDs (true for every S3 store) | The restore runbook re-maps stored version IDs from the backup manifest. Keys are unique per version (UUID), so the key stays the primary locator (DOCUMENT_STORAGE_DESIGN §11) |
+| C-7 | *(Added 2026-12-04, storage implementation.)* Overwrite protection relies on **conditional writes** (`If-None-Match: *` on `CopyObject`/`PutObject`). SeaweedFS 4.56 honours them (HTTP 412, T-OBJ-09/11). An *unconditional* `PutObject` by the app identity still creates a new version (nothing is lost: the original version stays locked, and reads are pinned) | The store API is the only write path. Reconciliation flags keys with more than one version. Check whether the approved provider can enforce `If-None-Match` in policy. **If RustFS is chosen instead, conditional writes must be verified first** (not part of the evaluation) |
 
 RustFS caveats, for the record:
 
@@ -165,7 +166,7 @@ RustFS caveats, for the record:
 
 ## 8. Decision requested
 
-1. **Approve SeaweedFS 4.56** as the V1 object store, subject to conditions C-1…C-6. Alternatively, choose RustFS 1.0.7.
+1. **Approve SeaweedFS 4.56** as the V1 object store, subject to conditions C-1…C-7. Alternatively, choose RustFS 1.0.7.
 2. Until then, the main Compose stack runs SeaweedFS as a **provisional** `storage` profile (INFRASTRUCTURE_DESIGN §5). It is clearly labelled as not approved for production.
 
 ## 9. Artefacts

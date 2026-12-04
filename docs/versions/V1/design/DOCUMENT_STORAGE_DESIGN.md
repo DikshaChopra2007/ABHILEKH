@@ -8,7 +8,12 @@
   - Q-08: ClamAV scanning is required in CI, staging and production, fails closed, and flags macros (§3.1).
 - **Evaluated, awaiting approval:** the Q-06 **provider**. SeaweedFS 4.56 is recommended; see §13.5 and OBJECT_STORE_EVALUATION.md.
 - **Open:** Q-07 (limits and formats), Q-09 (preview), Q-14 (duplicates), Q-18 (Object Lock retention), Q-21 (no deletion), Q-26 (public cloud), Q-33 (requirement wording).
-- **Implementation status (2026-12-04):** buckets, identities, policies, Object Lock, lifecycle and scanning are implemented and verified in the development infrastructure (INFRASTRUCTURE_VERIFICATION.md). The backend `storage` module is not implemented yet.
+- **Implementation status (2026-12-04):** buckets, identities, policies, Object Lock, lifecycle and scanning are implemented and verified in the development infrastructure (INFRASTRUCTURE_VERIFICATION.md). The provider-neutral storage layer the backend will use is implemented and verified in `storage/` (INFRASTRUCTURE_VERIFICATION §4A, T-OBJ):
+  - the `EvidenceStore` API;
+  - `S3_*` configuration;
+  - idempotent provisioning, with the provider adapter as the only SeaweedFS-specific code.
+
+  The NestJS module that wraps it, and the database rows, come with Phase 8.
 
 **Terminology.** "**Object store**" means the S3-compatible object storage service selected under Q-06. The design depends only on the standard S3 API features listed in §13.2, never on vendor-specific APIs. Bucket, identity and policy names below are logical; their provider-specific configuration is written once the provider is chosen.
 
@@ -101,7 +106,7 @@ sequenceDiagram
     end
     A->>S: ranged GETs for structural validation
     A->>V: INSTREAM scan (GET stream from staging)
-    A->>E: CopyObject staging/{uploadId} → v1/cases/{caseId}/documents/{documentId}/versions/{versionId}
+    A->>E: CopyObject (If-None-Match: *) staging/{uploadId} → v1/cases/{caseId}/documents/{documentId}/versions/{versionId}
     Note over E: bucket default Object Lock retention applies; object version id returned
     A->>D: BEGIN; lock case/document; re-check policy & writability & expectedCurrentVersionNumber;<br/>insert documents/document_versions; update counters/current; case_events; audit SUCCESS; COMMIT
     alt commit fails
@@ -118,6 +123,13 @@ sequenceDiagram
 - Rejected or infected bytes never enter the evidence bucket, where Object Lock would keep them for years.
 - The evidence bucket only ever receives fully validated content, through a server-side copy that needs no second transfer from the client.
 - Staging is disposable. A lifecycle rule expires objects after **1 day** and aborts incomplete multipart uploads after **1 day**, so the system cleans up after crashes without a job.
+
+**Overwrite refusal at the store (implemented 2026-12-04):**
+
+- The copy to evidence is conditional (`If-None-Match: *`), so the object store itself refuses an existing key (HTTP 412 → `CONFLICT`). This is atomic, unlike a check-then-write.
+- A retry with identical content (an earlier response was lost) resolves to the existing version instead of failing.
+- `promote()` returns only after confirming that the new version carries GOVERNANCE retention.
+- See INFRASTRUCTURE_VERIFICATION §4A for the residual case of an unconditional write by the app identity (condition C-7).
 
 **Why the DB commit comes after the copy:** a committed version row must always point at existing bytes. The reverse order (commit, then copy) could produce metadata for missing content, which is exactly what DOC-018 forbids.
 

@@ -159,8 +159,8 @@ services:
   # so switching provider changes this service, not application code.
   #
   #   docker compose --profile storage up -d objectstore
-  #   then once: (cd tools/storage-conformance; $env:PROVIDER="dev"; npm run setup)
-  #   (identities, IAM policies, buckets, Object Lock, staging lifecycle)
+  #   then once (idempotent): cd storage; npm ci; npm run provision
+  #   (identities, IAM policies, buckets, versioning, Object Lock, staging expiry)
   #
   # The unmaintained MinIO community image must not be used (product-owner decision).
   # ---------------------------------------------------------------------------

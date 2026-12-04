@@ -20,6 +20,7 @@
 | ClamAV scanning (T-SCAN) | 6 unit + 17 live + 3 outage | **All passed** (after the archive-limit fix, §3.3) |
 | Database and Prisma (T-DB-01…12) | 14 | **All passed** |
 | Integration (T-INT-01…12) | 12 | **All passed** |
+| V1 storage implementation (`storage/`: U-01…05, T-OBJ-01…16) | 22 | **All passed** (§4A) |
 
 ## 2. Exact versions in use
 
@@ -153,6 +154,60 @@ Full licence data: `THIRD_PARTY_LICENSES.md`.
 1. Every plain-column unique index **must** be declared in the Prisma schema with `map:`, even when its SQL is hand-written (for example `NULLS NOT DISTINCT`).
 2. Defaults set by the database alone must use a trigger, not a column grant.
 3. `npm run drift` and the T-DB suite run in CI on every migration.
+
+## 4A. V1 object storage implementation (`storage/`, provisional SeaweedFS)
+
+### 4A.1 What was implemented
+
+- **Provider-neutral evidence store** (`storage/src/`). The backend reads only `S3_ENDPOINT`, `S3_REGION`, `S3_FORCE_PATH_STYLE`, `S3_ACCESS_KEY`/`S3_SECRET_KEY` and `S3_STAGING_BUCKET`/`S3_EVIDENCE_BUCKET`, and calls the standard S3 API through AWS SDK v3. Provider errors map to neutral codes (`NOT_FOUND`, `CONFLICT`, `DENIED`, `TOO_LARGE`, `ABORTED`, `UNAVAILABLE`, `INTEGRITY`, `INVALID`).
+  - `stage()`: streamed multipart upload to `uploads/{uuid}` with SHA-256 and a byte count. An oversized or broken source aborts the upload and leaves nothing behind.
+  - `openStaged()`: whole or ranged reads, for validation and scanning.
+  - `promote()`: server-side copy to `v1/cases/{caseId}/documents/{documentId}/versions/{versionId}` with **`If-None-Match: *`**, so the store refuses to overwrite an existing key (HTTP 412, atomic).
+    - It checks that the staged size equals the scanned size.
+    - It is idempotent when retried with identical content.
+    - It returns only after confirming that the new version is under GOVERNANCE retention.
+  - `openEvidence()` / `verifyEvidence()`: **pinned reads only.** An object version ID is mandatory.
+  - `checkReadiness()`: startup check. It fails closed when the evidence bucket has no GOVERNANCE default retention or staging is not writable.
+  - The client uses the SDK's standard retry mode (3 attempts) plus connection and request timeouts, covering the short post-restart 5xx window (condition C-4).
+- **Provisioning** (`npm run provision`, idempotent; `npm run provision:check`, read-only).
+  - Buckets, versioning, Object Lock GOVERNANCE default retention and staging expiry use the standard S3 API.
+  - Identities and policies go through a provider adapter. SeaweedFS is the only adapter, and it is the only SeaweedFS-specific code.
+  - It refuses to touch an evidence bucket that lacks Object Lock.
+  - It reads everything back and verifies identities, the app's denial on evidence listing, and refusal of anonymous access.
+  - Run twice on the existing dev store: no changes on the second run.
+- The temporary `PROVIDER=dev` path in the evaluation harness was removed. `tools/storage-conformance/` is the Q-06 evaluation harness again.
+
+### 4A.2 Results (2026-12-04, `cd storage; npm test`; dev store and ClamAV running)
+
+| Test | Result |
+|---|---|
+| U-01…05 configuration defaults, fail-closed validation, secret redaction, key validation (no traversal), error mapping | PASS |
+| T-OBJ-01 provisioned configuration verified: evidence versioning Enabled, Object Lock Enabled, GOVERNANCE 1 day; staging unversioned, expiry and incomplete-upload abort 1 day; app, ops and backup identities work; app cannot list evidence; anonymous listing → 403 | PASS |
+| T-OBJ-02 readiness check as `app` | PASS |
+| T-OBJ-03 staging: small and **100 MiB streamed multipart** uploads, exact SHA-256 and size, full and ranged reads; no multipart left open | PASS |
+| T-OBJ-04 oversize (30 MiB with a 20 MiB limit; 2 MiB with 1 MiB) → `TOO_LARGE`; source failing after 20 MiB → `ABORTED`; no object and no open multipart upload left | PASS |
+| T-OBJ-05 clean file: stage → ClamAV → promote → pinned read identical; `preview=allowed`; staging cleaned | PASS |
+| T-OBJ-06 EICAR → `REJECT_MALWARE`; staging cleaned; nothing in evidence | PASS |
+| T-OBJ-07 macro DOCX → `ACCEPT_NO_PREVIEW`, stored with `preview=blocked` | PASS |
+| T-OBJ-08 **100 MiB** through stage → full scan → promote → re-hash from evidence (about 42 s) | PASS |
+| T-OBJ-08b promote refuses a size different from the scanned staged object (`INTEGRITY`) | PASS |
+| T-OBJ-09 promote to an existing key with different content → `CONFLICT`; still one version; original bytes intact | PASS |
+| T-OBJ-10 promote retried with the same staged upload → same version ID, no duplicate | PASS |
+| T-OBJ-11 app identity, raw SDK: delete, delete version, delete with bypass header, shorten retention, list objects/versions, change lock config, add lifecycle, delete bucket → **403**; conditional overwrite → **412** | PASS |
+| T-OBJ-12 store API refuses unpinned reads, traversal keys and the wrong bucket (`INVALID`) | PASS |
+| T-OBJ-13 backup: lists and reads every version; cannot write or delete (with or without bypass) or touch staging. Ops: cannot write evidence; cannot delete a locked version **without** the bypass header | PASS |
+| T-OBJ-14 accidental delete by ops creates only a delete marker; pinned reads unaffected; recovered by removing the marker (original version current again) | PASS |
+| T-OBJ-15 backup identity enumerates and re-hashes every version (restore manifest key → version → SHA-256) | PASS |
+| T-OBJ-16 store stopped: `stage` and `openEvidence` fail closed with `UNAVAILABLE`; after restart, ready in about 16 s; evidence intact; uploads work again | PASS |
+
+Test cleanup: every evidence object a test creates is removed afterwards by `ops` with governance bypass (the documented orphan procedure). Staging was left empty.
+
+**Residual risk (documented, not hidden).** An **unconditional** `PutObject` by the app identity to an existing evidence key succeeds (HTTP 200) and creates a *new* version. This could happen through a bug that bypasses the store API.
+- The original version, its retention and every pinned read are unchanged (verified in T-OBJ-11), so no evidence is lost or altered.
+- The extra version is visible to reconciliation.
+- Refusing it at the policy level would need an IAM condition on `If-None-Match`, which was not part of the Q-06 evaluation. It is recorded as an evaluation item for the approved provider (OBJECT_STORE_EVALUATION condition C-7).
+
+**Not covered here:** restoring into a *new* bucket with version-ID re-mapping. That was verified on both candidates in the Q-06 evaluation (T-STORE-10).
 
 ## 5. Integration (T-INT)
 

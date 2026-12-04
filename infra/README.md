@@ -165,19 +165,30 @@ Useful URLs:
 
 ```powershell
 docker compose --profile storage up -d objectstore
-cd tools/storage-conformance; npm ci; $env:PROVIDER = "dev"; npm run setup; cd ../..
+cd storage; npm ci; npm run provision; cd ..      # idempotent; safe to re-run
+cd storage; npm run provision:check; cd ..        # verify only, changes nothing
 ```
 
-The setup creates the identities `admin`, `app`, `ops` and `backup` with
-allow-only IAM policies, plus:
+`storage/` is the provider-neutral storage package (AD-05). Provisioning
+creates the identities `admin`, `app`, `ops` and `backup` with allow-only IAM
+policies, plus:
 
-- `abhilekh-evidence`: Object Lock, default GOVERNANCE retention of 1 day until
-  Q-18 fixes the period;
-- `abhilekh-staging`: lifecycle rule that expires objects and incomplete uploads
-  after 1 day.
+- `abhilekh-evidence`: versioned, Object Lock enabled at creation, default
+  GOVERNANCE retention of `OBJECTSTORE_EVIDENCE_RETENTION_DAYS` (1 day until
+  Q-18 fixes the period);
+- `abhilekh-staging`: not versioned; lifecycle rule that expires objects and
+  incomplete uploads after `OBJECTSTORE_STAGING_EXPIRY_DAYS` (1 day).
 
-It is idempotent. Until Q-06 is approved, it replaces the `objectstore-init`
-one-shot service of the design.
+It then reads everything back and verifies that each identity works, that the
+app cannot list evidence, and that anonymous access is refused. It never
+deletes anything, and it stops without changing anything if `abhilekh-evidence`
+exists without Object Lock.
+
+Only `storage/src/provision/providers/seaweedfs.ts` is SeaweedFS-specific
+(identities and policies through `weed shell`). The backend uses
+`storage/src/index.ts` with the `S3_*` settings and never sees the provider.
+Until Q-06 is approved, this command replaces the `objectstore-init` one-shot
+service of the design.
 
 ## Database migrations (Prisma 7.10.1, `database/`)
 
@@ -193,6 +204,7 @@ npm test                                  # T-DB suite on abhilekh_test, as the 
 
 ```powershell
 cd tools/scan-conformance; npm run test:unit; npm run test:live; npm run test:outage   # ClamAV (needs --profile scan)
+cd storage; npm test                                                                     # T-OBJ: evidence store + ClamAV workflow (needs --profile storage --profile scan)
 cd tools/infra-check; npm ci; npm test                                                  # end-to-end (needs every profile)
 cd tools/storage-conformance; $env:PROVIDER="seaweedfs"; npm run run-all -- 3            # Q-06 evaluation stack
 ```

@@ -13,26 +13,20 @@ const policies = require('./policies');
 
 async function main() {
   const cfg = getConfig();
-  const adapter = require(`./providers/${cfg.adapter || cfg.provider}`);
+  const adapter = require(`./providers/${cfg.provider}`);
   await waitReady(cfg);
 
   const created = await adapter.ensureIdentities(cfg);
-  // Evaluation: fresh buckets per run. Dev stack: fixed buckets, created once.
-  const runId = cfg.fixedBuckets ? 'dev' : `${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
-  const b = cfg.fixedBuckets || bucketsFor(runId);
+  const runId = `${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
+  const b = bucketsFor(runId);
   const admin = client(cfg, 'admin');
-  const create = async (input) => {
-    try { await admin.send(new CreateBucketCommand(input)); } catch (e) {
-      if (!['BucketAlreadyOwnedByYou', 'BucketAlreadyExists'].includes(e.name)) throw e;
-    }
-  };
 
-  await create({ Bucket: b.evidence, ObjectLockEnabledForBucket: true });
+  await admin.send(new CreateBucketCommand({ Bucket: b.evidence, ObjectLockEnabledForBucket: true }));
   await admin.send(new PutObjectLockConfigurationCommand({
     Bucket: b.evidence,
     ObjectLockConfiguration: { ObjectLockEnabled: 'Enabled', Rule: { DefaultRetention: { Mode: 'GOVERNANCE', Days: 1 } } },
   }));
-  await create({ Bucket: b.staging });
+  await admin.send(new CreateBucketCommand({ Bucket: b.staging }));
   await admin.send(new PutBucketLifecycleConfigurationCommand({
     Bucket: b.staging,
     LifecycleConfiguration: {
@@ -45,12 +39,12 @@ async function main() {
       }],
     },
   }));
-  if (b.other) await create({ Bucket: b.other });
+  await admin.send(new CreateBucketCommand({ Bucket: b.other }));
 
   await adapter.applyPolicies(cfg, {
     app: policies.appPolicy(b),
     ops: policies.opsPolicy(b),
-    ...(cfg.identities.opsnb ? { opsnb: policies.opsNoBypassPolicy(b) } : {}),
+    opsnb: policies.opsNoBypassPolicy(b),
     backup: policies.backupPolicy(b),
   });
 

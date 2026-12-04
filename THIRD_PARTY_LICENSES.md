@@ -41,7 +41,7 @@
    - Review the current terms on the ClamAV website before release.
 4. **UnRAR licence** (`COPYING.unrar`): permits use for decompression only, and restricts use of the code to re-create the RAR compression algorithm. ABHILEKH only runs the unmodified daemon. Legal should confirm that this is acceptable.
 
-## 3. Node.js packages (exact versions; installed only in tools and database packages)
+## 3. Node.js packages (exact versions; installed only in the tools, database and storage packages)
 
 | Package | Version | Licence | Where |
 |---|---|---|---|
@@ -50,11 +50,11 @@
 | @prisma/adapter-pg | 7.10.1 | Apache-2.0 | `database/` |
 | pg | 8.23.1 | MIT | `database/`, `tools/infra-check/` |
 | @types/pg | 8.23.1 | MIT | `database/` (dev) |
-| tsx | 4.23.15 | MIT | `database/` (dev) |
-| typescript | 5.9.3 | Apache-2.0 | `database/` (dev) |
-| @types/node | 24.19.4 | MIT | `database/` (dev) |
-| @aws-sdk/client-s3 | 3.1184.0 | Apache-2.0 | `tools/storage-conformance/`, `tools/infra-check/` |
-| @aws-sdk/lib-storage | 3.1184.0 | Apache-2.0 | `tools/storage-conformance/` |
+| tsx | 4.23.15 | MIT | `database/`, `storage/` (dev) |
+| typescript | 5.9.3 | Apache-2.0 | `database/`, `storage/` (dev) |
+| @types/node | 24.19.4 | MIT | `database/`, `storage/` (dev) |
+| @aws-sdk/client-s3 | 3.1184.0 | Apache-2.0 | `storage/`, `tools/storage-conformance/`, `tools/infra-check/` |
+| @aws-sdk/lib-storage | 3.1184.0 | Apache-2.0 | `storage/`, `tools/storage-conformance/` |
 | @smithy/signature-v4 | 5.7.5 | Apache-2.0 | `tools/storage-conformance/` |
 | @aws-crypto/sha256-js | 5.2.0 | Apache-2.0 | `tools/storage-conformance/` |
 | jest | 30.5.2 | MIT | `tools/storage-conformance/` (dev) |

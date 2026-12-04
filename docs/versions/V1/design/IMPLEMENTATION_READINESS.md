@@ -14,7 +14,11 @@ Implementation must not begin until the product owner approves this revised desi
 
 | | Status |
 |---|---|
-| **Implemented and verified** (automated tests run 2026-12-04; INFRASTRUCTURE_VERIFICATION.md) | **PostgreSQL 17.12:** roles, `abhilekh_test`, `abhilekh_shadow`, maintenance-DB hardening. **Prisma 7.10.1:** configuration, baseline `audit_events` migration with hand-written SQL, drift check, T-DB-01…12 run as the real `abhilekh_app`. **Keycloak 26.8.2.** **ClamAV 1.4.7:** fail closed, incomplete scans rejected, macros flagged with preview blocked, definition-freshness thresholds, T-SCAN. **Object store:** T-STORE evaluation of SeaweedFS and RustFS, every test passed. **Integration:** T-INT-01…12 (networks, loopback ports, upload → scan → promote → audit, failure handling, persistence across restarts, no secrets in Git) |
+| **Implemented and verified** (automated tests run 2026-12-04; INFRASTRUCTURE_VERIFICATION.md) | **PostgreSQL 17.12:** roles, `abhilekh_test`, `abhilekh_shadow`, maintenance-DB hardening. **Prisma 7.10.1:** configuration, baseline `audit_events` migration with hand-written SQL, drift check, T-DB-01…12 run as the real `abhilekh_app`. **Keycloak 26.8.2.** **ClamAV 1.4.7:** fail closed, incomplete scans rejected, macros flagged with preview blocked, definition-freshness thresholds, T-SCAN. **Object store:** T-STORE evaluation of SeaweedFS and RustFS, every test passed. **V1 storage implementation** (`storage/`, provisional SeaweedFS):
+  - idempotent provisioning of the evidence and staging buckets, versioning, GOVERNANCE lock, staging expiry and the app, ops and backup identities;
+  - provider-neutral `EvidenceStore` API with atomic overwrite refusal and pinned reads;
+  - recovery behaviour;
+  - 22 tests (U-01…05, T-OBJ-01…16), including the ClamAV workflow. **Integration:** T-INT-01…12 (networks, loopback ports, upload → scan → promote → audit, failure handling, persistence across restarts, no secrets in Git) |
 | **Implemented but not fully verified** | Staging-bucket **expiry** (configured and read back; the actual expiry needs at least 24 h, so a 48-hour soak is required). ClamAV's own macro heuristic (no real VBA sample used; the structural detector is verified). ClamAV behaviour on oversized embedded objects other than ZIP members (§3.3 residual risk) |
 | **Pending approval** | **Q-06 provider: SeaweedFS 4.56 recommended** (OBJECT_STORE_EVALUATION.md; it runs provisionally). Legal review of ClamAV distribution and signature-database terms (THIRD_PARTY_LICENSES.md). Approval of this revised design. Q-07, Q-09, Q-18 (retention period; dev uses 1 day), Q-26, Q-33, Q-30…Q-32, Q-35 |
 | **Deferred** | `objectstore-init` as a Compose one-shot (a host script until Q-06 is approved). Production hardening: TLS, `internal: true` network, encrypted volumes, WAL archiving (Q-25, Q-26). Multi-node object store. Backend and frontend services |
@@ -22,7 +26,7 @@ Implementation must not begin until the product owner approves this revised desi
 **Infrastructure verdict:** ✅ **Ready for backend development**, Phases 4–7 (foundation, auth, authorization, cases), which need only PostgreSQL and Keycloak plus the verified audit table.
 
 - **Phase 8 (documents)** may be built against the provisional S3 endpoint through the mandatory S3 abstraction. Its storage configuration is final only after the **Q-06 approval**.
-- **Before production:** conditions C-1…C-6 of the evaluation and the ⚖ legal review.
+- **Before production:** conditions C-1…C-7 of the evaluation and the ⚖ legal review.
 
 ---
 
@@ -175,7 +179,7 @@ Entity relationships were rechecked after the grant-table changes. Every FK uses
 
 | ID | Severity | Question | Proposed answer | Blocks |
 |---|---|---|---|---|
-| Q-06 (selection) | **Blocker for Phase 8 only** | Which S3-compatible provider? | **Evaluation done (2026-12-04).** **Recommend SeaweedFS 4.56** with conditions C-1…C-6; RustFS 1.0.7 as the alternative (OBJECT_STORE_EVALUATION.md). Awaiting approval | P8, production |
+| Q-06 (selection) | **Blocker for Phase 8 only** | Which S3-compatible provider? | **Evaluation done (2026-12-04).** **Recommend SeaweedFS 4.56** with conditions C-1…C-7; RustFS 1.0.7 as the alternative (OBJECT_STORE_EVALUATION.md). Awaiting approval | P8, production |
 | **Q-33** | **High** | Amend "MinIO" in DOC-006, SCOPE and the PRD to "S3-compatible object storage" | Approve the wording change as a separate docs commit; no requirement meaning changes otherwise | Requirement consistency; before P8 acceptance |
 | Q-26 | **High** (raised from Medium) | Production deployment target, TLS topology **and data-residency rules** | Single host or VM with Compose behind a TLS reverse proxy. Data residency now decides whether managed S3 is a candidate for Q-06 | Q-06 shortlist, P14 |
 | Q-07 | High | Maximum upload size; accept `.doc`? | 100 MiB; accept DOC, attachment only | P8 |

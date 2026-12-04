@@ -1,0 +1,26 @@
+{
+  "name": "abhilekh-storage",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "ABHILEKH V1 provider-neutral S3 evidence storage: client, evidence store API, provisioning and conformance tests (Q-06, AD-05).",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "provision": "node --import tsx src/provision/cli.ts",
+    "provision:check": "node --import tsx src/provision/cli.ts --check",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1184.0",
+    "@aws-sdk/lib-storage": "3.1184.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}
