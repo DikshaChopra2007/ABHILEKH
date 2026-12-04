@@ -1,0 +1,23 @@
+{
+  "name": "abhilekh-storage-conformance",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ABHILEKH V1 object-store conformance suite (T-STORE). Q-06 provider evaluation; later run in CI against the selected provider.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "gen-env": "node src/gen-env.js",
+    "setup": "node src/setup.js",
+    "test": "jest --runInBand",
+    "run-all": "node src/run-all.js"
+  },
+  "devDependencies": {
+    "@aws-crypto/sha256-js": "5.2.0",
+    "@aws-sdk/client-s3": "3.1184.0",
+    "@aws-sdk/lib-storage": "3.1184.0",
+    "@smithy/signature-v4": "5.7.5",
+    "jest": "30.5.2"
+  }
+}

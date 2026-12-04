@@ -1,0 +1,59 @@
+# Q-06 evaluation — SeaweedFS candidate (disposable; synthetic data only).
+# Separate Compose project: cannot affect the main "abhilekh" stack.
+#
+#   docker compose -f compose/seaweedfs.yml --env-file .env.eval up -d
+#   docker compose -f compose/seaweedfs.yml --env-file .env.eval --profile restore up -d seaweedfs-restore
+#
+# Volumes are deleted only after the product owner has reviewed the results.
+
+name: abhilekh-eval-seaweedfs
+
+x-seaweedfs: &seaweedfs
+  image: chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+  # One process runs master + volume + filer + S3 gateway (single-node evaluation).
+  command:
+    - server
+    - -dir=/data
+    - -ip.bind=0.0.0.0
+    - -master.volumeSizeLimitMB=1024
+    - -filer
+    - -s3
+    - -s3.port=8333
+  # Bootstrap admin from the environment so the gateway never starts in
+  # SeaweedFS's unauthenticated "allow-all" mode (no identities configured).
+  # Identities and policies are then stored in the filer by `weed shell`.
+  environment:
+    AWS_ACCESS_KEY_ID: ${SW_ADMIN_ACCESS_KEY:?run "npm run gen-env" first}
+    AWS_SECRET_ACCESS_KEY: ${SW_ADMIN_SECRET_KEY:?run "npm run gen-env" first}
+  security_opt:
+    - no-new-privileges:true
+  deploy:
+    resources:
+      limits:
+        memory: 1G
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  seaweedfs:
+    <<: *seaweedfs
+    container_name: abhilekh-eval-seaweedfs
+    ports:
+      - "127.0.0.1:19000:8333"
+    volumes:
+      - data:/data
+
+  # Second, empty instance used only as the restore target (T-STORE-10).
+  seaweedfs-restore:
+    <<: *seaweedfs
+    container_name: abhilekh-eval-seaweedfs-restore
+    profiles: ["restore"]
+    ports:
+      - "127.0.0.1:19001:8333"
+    volumes:
+      - restore_data:/data
+
+volumes:
+  data:
+  restore_data:

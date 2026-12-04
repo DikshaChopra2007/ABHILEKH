@@ -1,0 +1,52 @@
+# Q-06 evaluation — RustFS candidate (disposable; synthetic data only).
+# Separate Compose project: cannot affect the main "abhilekh" stack.
+#
+#   docker compose -f compose/rustfs.yml --env-file .env.eval up -d
+#   docker compose -f compose/rustfs.yml --env-file .env.eval --profile restore up -d rustfs-restore
+#
+# Volumes are deleted only after the product owner has reviewed the results.
+
+name: abhilekh-eval-rustfs
+
+x-rustfs: &rustfs
+  image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+  environment:
+    # Root (administrative) credentials: used only by the setup script.
+    RUSTFS_ACCESS_KEY: ${RF_ROOT_ACCESS_KEY:?run "npm run gen-env" first}
+    RUSTFS_SECRET_KEY: ${RF_ROOT_SECRET_KEY:?run "npm run gen-env" first}
+    RUSTFS_VOLUMES: /data
+    RUSTFS_ADDRESS: ":9000"
+    RUSTFS_CONSOLE_ENABLE: "false"     # no admin console in the evaluation
+    RUSTFS_REGION: us-east-1
+  security_opt:
+    - no-new-privileges:true
+  deploy:
+    resources:
+      limits:
+        memory: 1G
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  rustfs:
+    <<: *rustfs
+    container_name: abhilekh-eval-rustfs
+    ports:
+      - "127.0.0.1:19100:9000"
+    volumes:
+      - data:/data
+
+  # Second, empty instance used only as the restore target (T-STORE-10).
+  rustfs-restore:
+    <<: *rustfs
+    container_name: abhilekh-eval-rustfs-restore
+    profiles: ["restore"]
+    ports:
+      - "127.0.0.1:19101:9000"
+    volumes:
+      - restore_data:/data
+
+volumes:
+  data:
+  restore_data:
