@@ -1,0 +1,11 @@
+# Normalise text files to LF in the repository.
+* text=auto eol=lf
+
+# Shell scripts run inside Linux containers: a Windows CRLF line ending would
+# break them ("/bin/sh^M: not found"), so they must always be LF.
+*.sh text eol=lf
+
+# Windows-only scripts keep CRLF.
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
