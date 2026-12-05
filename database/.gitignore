@@ -1,3 +1,4 @@
 node_modules/
 # Prisma client output: rebuilt by `npm run generate` after `npm ci`
 src/generated/
+dist/

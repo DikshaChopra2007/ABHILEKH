@@ -58,9 +58,28 @@
 | @smithy/signature-v4 | 5.7.5 | Apache-2.0 | `tools/storage-conformance/` |
 | @aws-crypto/sha256-js | 5.2.0 | Apache-2.0 | `tools/storage-conformance/` |
 | jest | 30.5.2 | MIT | `tools/storage-conformance/` (dev) |
+| @nestjs/common, @nestjs/core, @nestjs/platform-express | 11.2.12 | MIT | `backend/` |
+| @nestjs/swagger | 11.4.8 | MIT (bundles swagger-ui-dist 5.34.1, Apache-2.0) | `backend/` |
+| @nestjs/testing | 11.2.12 | MIT | `backend/` (dev) |
+| express (via platform-express) | 5.2.1 | MIT | `backend/` |
+| nestjs-pino | 5.3.2 | MIT | `backend/` |
+| pino | 10.4.0 | MIT | `backend/` |
+| pino-http | 11.0.0 | MIT | `backend/` |
+| zod | 4.6.7 | MIT | `backend/` |
+| class-validator | 0.15.1 | MIT | `backend/` |
+| class-transformer | 0.5.1 | MIT | `backend/` |
+| reflect-metadata | 0.2.2 | Apache-2.0 | `backend/` |
+| rxjs | 7.8.2 | Apache-2.0 | `backend/` |
+| @types/express | 5.0.6 | MIT | `backend/` (dev) |
+| typescript, @types/node | 5.9.3, 24.19.4 | Apache-2.0, MIT | `backend/` (dev) |
 
 - Transitive dependencies are pinned by each package's `package-lock.json`.
 - `tools/scan-conformance/` has **no** third-party dependencies.
+- `backend/` transitive licences (checked 2026-12-05 from the installed `package.json` files):
+  - MIT, Apache-2.0, ISC, BSD-2/3-Clause, 0BSD, Unlicense and BlueOak-1.0.0 (`graceful-fs`);
+  - **PSF-2.0** (`argparse` 3.0.4, via `@nestjs/swagger` → `js-yaml`; permissive);
+  - **EPL-2.0** (`elkjs` 0.11.1). It is pulled in through `@prisma/client` 7.10.1, which declares `prisma` (the CLI) as a **peer dependency**; npm installs peers automatically, and the CLI depends on `@prisma/studio-core` 0.33.0 (the Prisma Studio GUI) → `elkjs`. So it is installed even with `--omit=dev`. It is **not loaded at runtime**: no file in `@prisma/client`, `@prisma/adapter-pg`, `database/dist` or `backend/dist` references it, and a booted backend has no `elkjs`, `studio-core` or Prisma CLI module in its module cache (checked 2026-12-05). It is kept: removing it would mean fighting npm's peer resolution for no runtime gain. ⚖ Include it in the release licence report, and check whether the production image can exclude Prisma Studio.
+  - `npm audit --omit=dev`: 0 vulnerabilities.
 - A full transitive licence report (for example `npx license-checker --production`) is to be generated in CI before release [proposal].
 
 ## 4. Licence policy reminders

@@ -4,6 +4,18 @@
 **Runtime:** Node.js 24 LTS · NestJS 11 · TypeScript (strict) · Prisma ORM (major version confirmed in spike Q-28) · Express platform.
 Versions are pinned exactly in `package.json` / lockfile at Phase 4. The exact patch versions are verified then, not assumed here.
 
+**Implementation status (2026-12-05): Phase 4 foundation implemented and verified** (`backend/`, 33 tests; `backend/README.md`).
+
+- **Done:** `config`, `common` (Problem Details filter, domain errors, request context and request ID, validation pipe, response headers), `database` (`PrismaService` over the `database/` package), `storage` (the `EvidenceStore` from the `storage/` package), logging, `health`.
+- **Pinned versions:** NestJS 11.2.12, `@nestjs/swagger` 11.4.8, `nestjs-pino` 5.3.2, `zod` 4.6.7, `class-validator` 0.15.1. NestJS 12 exists; adopting it needs an explicit decision.
+- **Deviations from this document** (reasons in `backend/README.md` B-03…B-08):
+  - the Prisma schema and migrations stay in `database/`, not `backend/prisma/` (§4);
+  - tests use `node:test` on `tsc` output, not jest (§4);
+  - one root `.env` instead of `backend/.env.example`;
+  - problem `type` values are URNs.
+- **Readiness resilience (Phase 1 review):** bounded retries for transient dependency failures only, plus a logged startup grace that never reports ready early (`HEALTH_CHECK_RETRIES`, `HEALTH_STARTUP_GRACE_MS`; B-09).
+- **Not yet built:** everything from §7 onward (auth guards, throttling, audit, `TransactionRunner`), the ESLint boundary rules (§3), and all business modules.
+
 ---
 
 ## 1. Design goals

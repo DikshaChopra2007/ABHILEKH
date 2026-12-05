@@ -1,0 +1,39 @@
+{
+  "name": "abhilekh-backend",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "ABHILEKH V1 backend: NestJS 11 modular monolith (BACKEND_DESIGN.md).",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node --enable-source-maps dist/main.js",
+    "dev": "npm run build && npm start",
+    "test": "tsc -p tsconfig.json && node --enable-source-maps --test --test-concurrency=1 \"build/test/**/*.test.js\""
+  },
+  "dependencies": {
+    "@nestjs/common": "11.2.12",
+    "@nestjs/core": "11.2.12",
+    "@nestjs/platform-express": "11.2.12",
+    "@nestjs/swagger": "11.4.8",
+    "abhilekh-database": "file:../database",
+    "abhilekh-storage": "file:../storage",
+    "class-transformer": "0.5.1",
+    "class-validator": "0.15.1",
+    "nestjs-pino": "5.3.2",
+    "pino": "10.4.0",
+    "pino-http": "11.0.0",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@nestjs/testing": "11.2.12",
+    "@types/express": "5.0.6",
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3"
+  }
+}

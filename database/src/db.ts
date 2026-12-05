@@ -1,12 +1,17 @@
-// Runtime database access for the backend (reference for Phase 2): Prisma 7
-// with the PostgreSQL driver adapter, connected as the RESTRICTED role
-// abhilekh_app. Never use the owner role at runtime.
+// Runtime database access for the backend: Prisma 7 with the PostgreSQL
+// driver adapter, connected as the RESTRICTED role abhilekh_app. Never use the
+// owner role at runtime.
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from './generated/prisma/client.ts';
 import { databaseUrl } from './urls.ts';
 
-export function createAppPrismaClient(database?: string): PrismaClient {
-  const connectionString = process.env.APP_DATABASE_URL ?? databaseUrl('app', database);
-  const adapter = new PrismaPg({ connectionString, max: 10 });
+/** Prisma client for an explicit connection string (the backend passes its validated DATABASE_URL). */
+export function createPrismaClient(connectionString: string, opts: { max?: number } = {}): PrismaClient {
+  const adapter = new PrismaPg({ connectionString, max: opts.max ?? 10 });
   return new PrismaClient({ adapter });
+}
+
+/** Prisma client as abhilekh_app, built from the .env values (APP_DATABASE_URL overrides). */
+export function createAppPrismaClient(database?: string): PrismaClient {
+  return createPrismaClient(process.env.APP_DATABASE_URL ?? databaseUrl('app', database));
 }

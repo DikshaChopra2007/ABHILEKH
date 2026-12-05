@@ -206,6 +206,7 @@ npm test                                  # T-DB suite on abhilekh_test, as the 
 cd tools/scan-conformance; npm run test:unit; npm run test:live; npm run test:outage   # ClamAV (needs --profile scan)
 cd storage; npm test                                                                     # T-OBJ: evidence store + ClamAV workflow (needs --profile storage --profile scan)
 cd tools/infra-check; npm ci; npm test                                                  # end-to-end (needs every profile)
+cd backend; npm ci; npm test                                                             # backend foundation (build database/ and storage/ first; backend/README.md)
 cd tools/storage-conformance; $env:PROVIDER="seaweedfs"; npm run run-all -- 3            # Q-06 evaluation stack
 ```
 
