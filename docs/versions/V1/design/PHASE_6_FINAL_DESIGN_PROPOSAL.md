@@ -1,6 +1,12 @@
 # ABHILEKH V1 — Phase 6 Final Design Proposal: Department and Authorization Management
 
-**Status: PROPOSED. Not approved. Nothing in this document is implemented.** It consolidates the Phase 6 readiness assessment, the earlier D-1…D-12 proposal and the product owner's decision on D-4 (2026-12-06). It is meant for review before any code, schema or migration is written.
+**Status: PROPOSED. Not approved as a whole. Nothing in this document is implemented.** It consolidates the Phase 6 readiness assessment, the earlier D-1…D-12 proposal and the product owner's decisions of 2026-12-06, all recorded here as APPROVED:
+
+- **D-4:** multiple memberships;
+- **Q-15:** audit read access;
+- **D-1:** administrative permission matrix;
+- **D-13:** database model, **approved with conditions**;
+- **D-14:** primary department. It is meant for review before any code, schema or migration is written.
 
 **This document overrides nothing.** Where it proposes changing an existing design document, the change is listed in §15 and takes effect only after the product owner approves it and the target document is updated.
 
@@ -30,6 +36,60 @@ Roles are abbreviated as SA (Super Admin), DA (Department Admin), AUD (Auditor),
 - **Phase 6 defines the `AUDITOR` platform role and its audit-reading permission** (`audit:read`): the role is seeded and grantable, and the permission constant exists in the matrix, held by `AUDITOR` only. No route uses it until Phase 9.
 
 The other project documents still record Q-15 as open (IR §8.2, AZ §12). They are updated in milestone M0 (§15). This decision is applied throughout this proposal: §2.1 P-17, §4.1, §4.3, §5.4, §7.1, §8, §12, §13, §14 and §15.
+
+### D-1: administrative permission matrix (APPROVED by the product owner, 2026-12-06)
+
+The administrative role matrix is approved **in accordance with Q-01**, with these role boundaries:
+
+| Role | Approved boundary |
+|---|---|
+| `SUPER_ADMIN` | Platform-level administration. **No automatic case or document access, and no audit-reading permission** |
+| `AUDITOR` | **Platform-level audit-reading permission only.** No department administration and no case or document access by default |
+| `DEPARTMENT_ADMIN` | Department-scoped administration of users, memberships and permitted operational role assignments. **No automatic case-content or document access** |
+| `INVESTIGATING_OFFICER` | May create cases within authorized departments. Case access is based on individual case membership |
+| `POLICE_OFFICER` | Operational permissions through individual case membership |
+| `FORENSIC_EXPERT` | Forensic contribution permissions through individual case membership |
+| `PROSECUTOR` | Review permissions through individual case membership |
+| `COURT_AUTHORITY` | Explicit, user-specific, time-limited document access grants |
+
+**Department roles never automatically grant access to every case or document in a department.** Q-15 is preserved: only `AUDITOR` reads audit records, and the audit API is deferred to Phase 9.
+
+The approval covers the matrix as defined by Q-01 (AZ §6.1). The **★ amendments** this proposal makes to it (§7.1: D-5, D-8, D-10, D-18) were not named in the approval. They remain **PROPOSED** changes to an approved matrix, and need explicit approval. D-2b now conflicts with the approved Auditor boundary (§14.4, C-1).
+
+### D-13: database model (APPROVED WITH CONDITIONS by the product owner, 2026-12-06)
+
+**Approved models:** `departments`, `department_memberships`, `roles`, `user_role_assignments`, and `users.primary_department_id` (subject to D-14).
+
+**Conditions (requirements the schema must meet):**
+
+| # | Condition | How §5 meets it |
+|---|---|---|
+| C13-1 | Support multiple simultaneous department memberships per user | UQ on the pair, not on `user_id` (§5.3) |
+| C13-2 | Enforce uniqueness of `user_id` + `department_id` | UQ `(user_id, department_id)` (§5.3) |
+| C13-3 | Scope department role assignments to the corresponding membership | Composite FK `(user_id, department_id)` → `department_memberships(user_id, department_id)` (§5.5) |
+| C13-4 | Allow the same role in different departments | `department_id` is part of the active-grant unique key (§5.5) |
+| C13-5 | Prevent duplicate active role assignments within the same membership | Partial UQ `(user_id, role_code, department_id) WHERE revoked_at IS NULL`. One membership row per (user, department) means this is exactly "per membership" (§5.5) |
+| C13-6 | Preserve membership and role-assignment history | Role history: revoked rows kept, revoke-once trigger. Membership history: one row per pair plus `audit_events`. Whether that is enough is D-6 (§14.4, C-3) |
+| C13-7 | Protect historical data with appropriate foreign keys and restrictive deletion | Every FK `ON DELETE RESTRICT ON UPDATE RESTRICT`; no DELETE grant to `abhilekh_app` |
+| C13-8 | Audit all administrative changes | §10; same-transaction audit |
+| C13-9 | Use transactions for membership and role changes | §5.9 |
+| C13-10 | Preserve all existing Phase 5 database security protections | §5.6; the approved `users`/`auth_sessions` objects and the `audit_events` protections are unchanged |
+| C13-11 | **Before implementation:** provide the final Prisma schema, relationships, indexes, constraints and migration design for review | Milestone **M0b** (§12): a review gate before M1 |
+| C13-12 | **Approval of the conceptual model does not authorize executing migrations** without explicit implementation approval | No migration is created or run until the implementation plan is approved |
+
+The detailed additions marked **[new]** in §5 (for example the revoke CHECK change, the revoke-once trigger, column-level UPDATE grants and seeding roles in the migration) are part of the M0b review. They aren't separately approved yet.
+
+### D-14: primary department (APPROVED by the product owner, 2026-12-06)
+
+`users.primary_department_id` is kept as an **optional default or display preference**. It must:
+
+- reference one of the user's actual department memberships;
+- never be used for authorization;
+- never restrict multiple department memberships;
+- be cleared when the corresponding membership ends;
+- be changeable to another **ACTIVE** membership after validation.
+
+Who may change it is D-20 (§14.4, C-5).
 
 ---
 
@@ -152,7 +212,7 @@ stateDiagram-v2
 
 ### 3.4 `users.primary_department_id`: kept, as a default only
 
-**Recommendation: keep it.** PROPOSED as D-14.
+**Kept: D-14, APPROVED 2026-12-06.** The rules below implement the approved requirements. The composite FK is the mechanism proposed for "must reference one of the user's actual memberships", and is part of the M0b schema review.
 
 | Rule | Mechanism |
 |---|---|
@@ -342,7 +402,7 @@ Base: DB §4.4–4.7 (PROPOSED) and the `primary_department_id` row of §4.2 (ex
 | created_at | timestamptz(3) | NN | now() | |
 
 - **UQ `(code, scope)`:** target of the composite FK.
-- **Seed:** the 8 roles in §4.1, inserted **by the migration itself** **[new]**, so every database (dev, test, production) is identical. Recorded as `system.seed_reference_data` only if seeded by a command; seeding in a migration writes no audit row. That is the proposed trade-off.
+- **Seed:** the 8 roles in §4.1, inserted **by the migration itself** **[new]**, so every database (dev, test, production) is identical. This includes `AUDITOR` with scope `PLATFORM`, as Q-15 (APPROVED) requires. Audit-reading permission is **not** stored in the database: it lives in the code matrix (AD-04), held by `AUDITOR` only, so Phase 6 adds no audit-related table or column. `audit_events` and its protections are unchanged. Recorded as `system.seed_reference_data` only if seeded by a command; seeding in a migration writes no audit row. That is the proposed trade-off.
 - **Grants:** `abhilekh_app` SELECT only **[new]**.
 - **Startup check:** the backend refuses to start if the database role set differs from the code's `Role` enum (DB §4.6).
 
@@ -512,7 +572,7 @@ hasInDepartment(actor, p, d) =
 ```
 
 - **No function answers "does the actor hold `p` in some department?"** for a decision. The coarse guard check (G4) can only *refuse* early. It can never *allow* an operation by itself: every department-scoped operation also passes `hasInDepartment` with a concrete department, either in the guard (when the route names the department) or in `AdminPolicy`.
-- **The only cross-department rule is an explicit `ALL` cell** in the matrix (§7.1), held by platform roles (SA, and AUD for reads if D-2 allows). A department role never has `ALL`.
+- **The only cross-department rule is an explicit `ALL` cell** in the matrix (§7.1), held by platform roles (SA, and AUD for identity-level reads if D-2b is approved; `audit:read` has no department scope and is held by AUD alone, Q-15). A department role never has `ALL`.
 - **Inactive departments and ended memberships** contribute nothing to `departmentRoles` (§3.6).
 - **Still one query, no cache** (P-11). Phase 5's query is extended with the active grants and memberships, served by the partial indexes in §5.5 and §5.3.
 
@@ -543,15 +603,15 @@ hasInDepartment(actor, p, d) =
 
 Legend: **ALL** = in every department · **D** = only in departments where the actor holds DA (ACTIVE membership, ACTIVE department) · **—** = denied.
 
-This is AZ §6.1 with the D-5, D-8, D-10 and D-18 amendments **marked ★**. Whether §6.1 itself is already approved is D-1 (NEEDS CLARIFICATION). The ★ cells change it and need explicit approval either way.
+This is AZ §6.1 with the D-5, D-8, D-10 and D-18 amendments **marked ★**. Whether §6.1 itself is already approved is D-1 (NEEDS CLARIFICATION). The ★ cells change it and need explicit approval either way. The `audit:read` row is **APPROVED** (Q-15, 2026-12-06).
 
 | Permission | SA | DA | AUD | IO / PO / FE / PR / CA |
 |---|---|---|---|---|
-| `department:read` | ALL | D | ALL, names and codes only (D-2) | own ACTIVE departments, name and code only |
+| `department:read` | ALL | D | ALL, names and codes only (D-2b) | own ACTIVE departments, name and code only |
 | `department:create` / `:update` / `:deactivate` | ✅ | — | — | — |
 | `department.member:read` | ALL | D | — | — |
 | `department.member:manage` | ALL | D, **★ only for users already within the DA's scope (D-5)** | — | — |
-| `user:read` | ALL | D, **★ response shows only memberships and roles in the DA's own departments (D-18)** | ALL, identity fields only (D-2) | self only (`/me`) |
+| `user:read` | ALL | D, **★ response shows only memberships and roles in the DA's own departments (D-18)** | ALL, identity fields only (D-2b) | self only (`/me`) |
 | `user:provision` (with department) | ALL | D (new user into own department) | — | — |
 | `user:provision-platform` ★ (D-10) | ✅ | — | — | — |
 | `user:update`, credential reset, identity re-sync | ALL | D, **★ P-14** + target holds no admin role anywhere | — | — |
@@ -559,7 +619,7 @@ This is AZ §6.1 with the D-5, D-8, D-10 and D-18 amendments **marked ★**. Whe
 | `role:assign-platform` (SA, AUD) | ✅ | — | — | — |
 | `role:assign-department-admin` | ✅ | — | — | — |
 | `role:assign-department` (IO, PO, FE, PR, CA) | ALL | D | — | — |
-| `audit:read` | — (Q-15) | — (Q-15) | ✅ (Phase 9) | — |
+| `audit:read` (Q-15, APPROVED) | — (no automatic audit reading) | — (no automatic audit reading) | ✅ (permission defined in Phase 6; API in Phase 9) | — |
 | `category:manage` | ✅ (DEFERRED, D-16) | — | — | — |
 | `self:read`, `self:logout`, `reference:read` | ✅ | ✅ | ✅ | ✅ |
 
@@ -611,6 +671,7 @@ DA1 administers D1 only. User U has ACTIVE memberships in D1 and D2 and holds no
 | **Deactivated departments** | No new work there; DA powers there vanish immediately (§3.6) | T-AUTHZ-08 (admin part), T-DEPT-04 (row counts) |
 | **Ended memberships** | Roles in that department revoked in the same transaction; next request no longer has them | T-DEPT-02; request immediately after the end → 403/404 |
 | **Role-assignment history tampering** | Revoke-once trigger; column-level UPDATE; no DELETE; audit before and after | T-DB tests as `abhilekh_app` and as owner (trigger) |
+| **Audit-reading privilege creep** (an admin role quietly gaining audit access) | `audit:read` held by `AUDITOR` only (Q-15, APPROVED). It has no `ALL` cell for any other role, and Super Admins and Department Admins get it only if also explicitly granted `AUDITOR` by a Super Admin (`role:assign-platform`), which is audited | Unit test: `audit:read` appears in `PERMISSION_MATRIX` for `AUDITOR` and no other role. Phase 9: T-AUTHZ-21 |
 | **Audit-event integrity** | Same-transaction audit for every change; allow-listed metadata; denials audited with reason codes; append-only table (not cryptographically immutable, AD-09) | T-USER-02, T-AUD style checks |
 | **Deny-by-default failure** (a new route forgets its declaration) | Global guard denies; route-coverage test enumerates the router and fails the build | T-AUTHZ-20 |
 | **Direct API calls bypassing the frontend** | All checks in the backend; token roles ignored; `/me` capabilities are UI hints only | T-AUTHZ-15; persona × endpoint suite |
@@ -745,7 +806,7 @@ All routes sit under `/api/v1`, use the Phase 4/5 conventions (RFC 9457 problems
 |---|---|---|---|---|
 | M0 | Record decisions | Update the documents in §15 to match the approved decisions | Approval | Docs reviewed by the product owner |
 | M1 | Schema | `schema.prisma`; migration `…_departments_and_roles` (enums, 4 tables, `users.primary_department_id`, triggers, column grants, role seed); `database/src/index.ts` exports | M0 | T-DB green; drift clean; T-INT-11 table list updated |
-| M2 | Authorization core | `security/authorization/`: `Role`, permission catalogue with scope types, `PERMISSION_MATRIX`, escalation rules, `CASE_ROLE_MATRIX` and eligibility function (D-11) | M0 | Unit tests for every cell |
+| M2 | Authorization core | `security/authorization/`: `Role` (including `AUDITOR`, PLATFORM), permission catalogue with scope types (including `audit:read`, Q-15), `PERMISSION_MATRIX`, escalation rules, `CASE_ROLE_MATRIX` and eligibility function (D-11) | M0 | Unit tests for every cell, including `audit:read` held by `AUDITOR` only |
 | M3 | Actor enrichment | Resolver, Actor, startup role check, `/me` | M1, M2 | B-AUTH and B-KC regression green |
 | M4 | Permission guard | `PermissionGuard`, `@RequirePermission`, declarations on existing routes | M3 | **Checkpoint A:** T-AUTHZ-20 green; full Phase 5 regression green |
 | M5 | Departments and memberships | Service, controller, `AdminPolicy` (department part), audit | M4 | T-DEPT-01…03 (department and membership parts) |
@@ -782,16 +843,16 @@ M1 and M2 are independent of each other and can be built in either order. Each m
 | Milestone | Tests |
 |---|---|
 | M1 database (as `abhilekh_app`, plus owner for triggers) | Code pattern and immutability; `lower(name)` unique; membership UQ allows several departments and rejects a duplicate pair; ended CHECKs; department role without membership → 23503 (composite FK); platform role with a department → 23514; same role in two departments → allowed; duplicate active grant → 23505; re-grant after revoke → allowed; revoke-once trigger (app and owner); column grants (cannot re-point membership, cannot change `role_code`); no DELETE on any new table; role seed equals 8 rows; primary department must be the user's own membership; drift and T-DB-04 clean |
-| M2 unit | Every `PERMISSION_MATRIX` cell; no admin role holds any case or document permission; department roles never hold `ALL`; escalation table (actor role × target roles × requested role); `CASE_ROLE_MATRIX` cells (AZ §7.1); eligibility pairings (Q-02); `hasInDepartment` never true for a department the actor has no role in |
+| M2 unit | Every `PERMISSION_MATRIX` cell; **`audit:read` is held by `AUDITOR` and by no other role, in particular not `SUPER_ADMIN` or `DEPARTMENT_ADMIN` (Q-15)**; no admin role holds any case or document permission; department roles never hold `ALL`; escalation table (actor role × target roles × requested role); `CASE_ROLE_MATRIX` cells (AZ §7.1); eligibility pairings (Q-02); `hasInDepartment` never true for a department the actor has no role in |
 | M3 | B-AUTH-01…13 and B-KC-01…10 regression; Actor excludes ended memberships and inactive departments; revoked role gone on the next request; startup refuses on role mismatch; T-AUTHZ-15 (forged token roles); BL-P5-02 and BL-P5-05 tests if approved |
-| M4 | T-AUTHZ-20 route coverage; NOROLE → 403 on every admin route; undeclared probe route → denied |
+| M4 | T-AUTHZ-20 route coverage; NOROLE → 403 on every admin route; undeclared probe route → denied; no Phase 6 route declares `audit:read` (the audit API is Phase 9) |
 | M5 | T-DEPT-01 (create, update, duplicate 409, code immutable); T-DEPT-02 (add, end, roles revoked in **that** department only, other memberships untouched, primary cleared); T-DEPT-04 (deactivation keeps rows, blocks new memberships and grants, removes DA powers there); DA1 → D2 resources = 404; D-5 behaviour |
 | M6 | T-AUTHZ-13 (DA1 grants DA; grants in D2; edits DA2 or SA; changes own roles → 403 each); T-AUTHZ-14 (last SA → 409; self → 403); concurrent mutual SA revoke and mutual SA deactivate → exactly one succeeds; bootstrap refused when an ACTIVE or PENDING SA exists; two concurrent bootstraps → one succeeds; T-USER-02 audit before and after |
 | M7 | T-USER-01; T-DEPT-03; MULTI persona: DA1 can't update, deactivate or reset MULTI (403 `CROSS_DEPARTMENT_USER`), DA12 can; DA1 sees only D1 data of MULTI; T-AUTHZ-16 mass assignment; D-10; BL-P5-01 (identity sync), 09 (real Keycloak outage), 10, 11, 12 (error without SMTP), 14 |
 | M8 | B-KC: granting SA, AUD or DA adds `mfa-required`; revoking the last such role removes it; OTP enforced at login |
 | M9 | T-AUTHZ-01 generated persona × endpoint suite for every Phase 6 route; `total` matches visible rows per persona |
 
-**Not in Phase 6** (need cases or documents, §1.2): T-AUTHZ-02…07, 08 (case part), 10–12, 17–19, 22, 24–26. Their scheduling in TS and TRACEABILITY moves to Phases 7–8.
+**Not in Phase 6** (need cases, documents or the audit API, §1.2): T-AUTHZ-02…07, 08 (case part), 10–12, 17–19, 21 (Phase 9), 22, 24–26. Their scheduling in TS and TRACEABILITY moves to Phases 7–8.
 
 ---
 
@@ -801,8 +862,9 @@ M1 and M2 are independent of each other and can be built in either order. Each m
 
 | # | Question | Recommendation | Status |
 |---|---|---|---|
-| **D-1** | Is the AZ §6.1 admin matrix already approved under Q-01? Its header says "PROPOSED — Q-01, Q-15"; AZ §12 and IR §8.1 record Q-01 ("matrices") as approved, and IR cites "AZ §6" | Confirm §6.1 as approved under Q-01, **then separately approve the ★ amendments in §7.1** (D-5, D-8, D-10, D-18) as changes to it | **NEEDS CLARIFICATION** |
-| **D-2** | Q-15: who reads audit records, and what may AUD read in Phase 6 (identity fields of users, department names)? | AUD only reads audit records (Phase 9); in Phase 6 AUD gets `user:read` (identity fields) and `department:read` (names) platform-wide, as §6.1 shows | **NEEDS CLARIFICATION**: the documents record Q-15 as open, although the instruction of 2026-12-06 lists it as approved |
+| **D-1** | Is the AZ §6.1 admin matrix already approved under Q-01? Its header says "PROPOSED — Q-01, Q-15"; AZ §12 and IR §8.1 record Q-01 ("matrices") as approved, and IR cites "AZ §6" | Confirm §6.1 as approved under Q-01, **then separately approve the ★ amendments in §7.1** (D-5, D-8, D-10, D-18) and the Auditor reads (D-2b). The `audit:read` row is already settled by Q-15 | **NEEDS CLARIFICATION** |
+| **D-2** | Q-15: who reads audit records? | Only the platform-level `AUDITOR` role; SA and DA get no automatic audit reading; audit API deferred to Phase 9; Phase 6 defines the role and `audit:read` | **APPROVED (Q-15, product owner, 2026-12-06)** |
+| **D-2b** | Besides audit records, may AUD read in Phase 6 **user identity fields** (`user:read`, platform-wide) and **department names and codes** (`department:read`), as AZ §6.1 shows? Q-15 doesn't cover these. They let an auditor resolve names in audit filters | Yes, read-only, identity fields and names only; no memberships, roles or profile details beyond identity | **PROPOSED** (part of the §6.1 matrix, see D-1) |
 | **D-3** | Do existing case members keep **read** access to a deactivated department's cases? AZ §6.3 (eligibility requires an ACTIVE department) conflicts with DB §4.4 and T-AUTHZ-08 (members keep reading) | Reads continue for existing case members; new work, uploads and administration stop. Amend AZ §6.3. **Doesn't block Phase 6**: the Actor carries both statuses; must be decided before Phase 7 | **NEEDS CLARIFICATION** (document conflict) |
 | **D-4** | Q-17: multiple ACTIVE memberships | Allowed, with the principles in P-8 | **APPROVED (product owner, 2026-12-06)** |
 | **D-5** | May a DA add to their department a user who belongs to other departments? | A DA may add only users already within their scope: users with an ACTIVE membership in another department **that the same DA administers**, or users they provision. Adding someone from outside their scope (including users with no membership) needs an SA. Reason: otherwise a DA could browse or pull in any user in the platform | **PROPOSED** |
@@ -832,9 +894,10 @@ M1 and M2 are independent of each other and can be built in either order. Each m
 - **Q-02** (individual cross-department pairings);
 - **Q-03** (court grants);
 - **Q-04** (case lifecycle);
+- **Q-15** (only `AUDITOR` reads audit records; API in Phase 9), approved 2026-12-06;
 - **Q-16** (credential setup);
 - **Q-27** (self-service);
-- **D-4** (multiple memberships).
+- **D-4** (multiple memberships), approved 2026-12-06.
 
 The only proposals touching an approved decision are the ★ amendments to the §6.1 matrix, *if* D-1 confirms §6.1 as part of Q-01. They are listed for explicit approval and are not applied.
 
@@ -846,15 +909,15 @@ Nothing below has been changed. Each update is made only after approval, in mile
 
 | Document | Updates |
 |---|---|
-| AUTHORIZATION_DESIGN | §2.1 MFA row (D-9); §2.4 Actor shape and the per-department evaluation (P-13); §3 deactivation and role revocation (D-15); §6.1 status and ★ amendments (D-1, D-5, D-8, D-10, D-18); §6.2 rules 3, 6–9; §6.3 inactive-department reads (D-3); §9 guard mechanics and scope types; §12 decision status (Q-15, Q-17/D-4) |
-| DATABASE_DESIGN | Status block (approve §4.4–4.7, `primary_department_id`); §4.2 primary department wording; §4.4 `status_reason`, index; §4.5 `created_at`, CHECK, column grants, multi-membership note (Q-17 resolved); §4.6 seed in migration, SELECT-only grant; §4.7 revoke CHECK change, revoke-once trigger, column grants; §5 integrity rules |
+| AUTHORIZATION_DESIGN | Status line and §12: **Q-15 approved** (2026-12-06) and Q-17/D-4 approved; §5 roles table (`AUDITOR` reads audit records, SA and DA do not); §6.1 `audit:read` row recorded as approved, status of the rest and ★ amendments (D-1, D-2b, D-5, D-8, D-10, D-18); §2.1 MFA row (D-9); §2.4 Actor shape and the per-department evaluation (P-13); §3 deactivation and role revocation (D-15); §6.2 rules 3, 6–9; §6.3 inactive-department reads (D-3); §9 guard mechanics and scope types |
+| DATABASE_DESIGN | Status block (approve §4.4–4.7, `primary_department_id`); §4.6 seed note "`AUDITOR` (PLATFORM, Q-15)" updated to approved, seed in migration, SELECT-only grant; §4.2 primary department wording; §4.4 `status_reason`, index; §4.5 `created_at`, CHECK, column grants, multi-membership note (Q-17 resolved); §4.7 revoke CHECK change, revoke-once trigger, column grants; §5 integrity rules |
 | API_DESIGN | §3 `/me`; §4 `POST /users` (D-10), `DEPARTMENT_INACTIVE` 409 (D-17), `identity-sync`, new error codes; §6 `department.member:read`, D-5 rule on adding members |
 | BACKEND_DESIGN | §2/§4 module layout (`security/authorization`, `modules/departments`); §9 advisory lock for SA-reducing operations; bootstrap CLI name |
-| AUDIT_AND_SECURITY_DESIGN | §2.2 add `user.idp_sync`; metadata allow-lists (§10) |
+| AUDIT_AND_SECURITY_DESIGN | Audit-read rule: reader is `AUDITOR` only, SA and DA excluded (Q-15); §2.2 add `user.idp_sync`; metadata allow-lists (§10) |
 | TESTING_STRATEGY | Phase 6 tests in §13; move case-dependent T-AUTHZ tests to Phases 7–8; personas |
-| TRACEABILITY_MATRIX | DEPT-005 tests split P6 and P7; DOC-009 (D-16); AUTH-009 phase (D-9); RBAC rows' tests |
-| IMPLEMENTATION_READINESS | §8: Q-17 resolved (D-4); Q-15 per D-2 |
-| IMPLEMENTATION_PLAN | §7/§8 note on the user-admin API move (D-19), if you want the plan itself to record it |
+| TRACEABILITY_MATRIX | DEPT-005 tests split P6 and P7; DOC-009 (D-16); AUTH-009 phase (D-9); RBAC rows' tests; AUD-008 row: `AUDITOR`-only reading (Q-15), role and permission defined in P6, API in P9 |
+| IMPLEMENTATION_READINESS | §8: move **Q-15** and Q-17 from Open (§8.2) to Resolved, with the 2026-12-06 decisions |
+| IMPLEMENTATION_PLAN | §8 Phase 6: "define the `AUDITOR` platform role and the audit-reading permission" (Q-15); §11 Phase 9: audit-reading API restricted to `AUDITOR`; §7/§8 note on the user-admin API move (D-19) |
 | SYSTEM_ARCHITECTURE | No change expected |
 | INFRASTRUCTURE_DESIGN, `infra/README.md` | Bootstrap command name; realm-change procedure (D-9) |
 | `docs/PROJECT_STATUS.md` | Phase 6 status; backlog targets (D-12); D-19 note |
@@ -864,15 +927,15 @@ Nothing below has been changed. Each update is made only after approval, in mile
 
 ## 16. Readiness
 
-- **Approved for Phase 6 design:** D-4. Unchanged and preserved: Q-01, Q-02, Q-03, Q-04, Q-16, Q-27.
+- **Approved for Phase 6 design:** D-4 (multiple memberships) and D-2 / **Q-15** (only `AUDITOR` reads audit records; API in Phase 9), both on 2026-12-06. Unchanged and preserved: Q-01, Q-02, Q-03, Q-04, Q-16, Q-27.
 - **Needing approval before coding:**
-  - **NEEDS CLARIFICATION:** D-1, D-2 (Q-15), D-3, D-15;
-  - **PROPOSED:** D-5, D-6, D-7, D-8, D-9, D-10, D-11, D-12 (including D-12a and D-12b), D-13, D-14, D-16, D-17, D-18, D-19.
+  - **NEEDS CLARIFICATION:** D-1, D-3, D-15;
+  - **PROPOSED:** D-2b, D-5, D-6, D-7, D-8, D-9, D-10, D-11, D-12 (including D-12a and D-12b), D-13, D-14, D-16, D-17, D-18, D-19.
 - **Ready for implementation:** **not yet.** Implementation can start at M1 once at least these are settled:
   - D-13 (schema);
   - D-14 (primary department);
   - D-1 (matrix status);
-  - D-2 (Auditor reads);
+  - D-2b (Auditor's identity-level reads);
   - D-5, D-8, D-18 (DA boundaries);
   - D-15 (deactivation and roles).
 
