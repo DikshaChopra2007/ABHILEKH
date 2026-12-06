@@ -8,6 +8,7 @@ const DEV = { ...S3, DATABASE_URL: 'postgresql://abhilekh_app:pw@127.0.0.1:5432/
 const PROD = {
   ...S3, APP_ENV: 'production', DATABASE_URL: 'postgresql://abhilekh_app:pw@db:5432/abhilekh',
   OIDC_ISSUER: 'https://id.example.internal/realms/abhilekh', S3_ENDPOINT: 'https://s3.example.internal',
+  KC_BACKEND_ADMIN_CLIENT_SECRET: 'unit-test-admin-client-secret',
 };
 
 function problems(env: Record<string, string>): string[] {

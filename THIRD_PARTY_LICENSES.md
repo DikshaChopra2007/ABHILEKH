@@ -66,6 +66,7 @@
 | pino | 10.4.0 | MIT | `backend/` |
 | pino-http | 11.0.0 | MIT | `backend/` |
 | zod | 4.6.7 | MIT | `backend/` |
+| jose | 6.2.19 | MIT | `backend/` (access-token verification, JWKS; Phase 5). No dependencies of its own |
 | class-validator | 0.15.1 | MIT | `backend/` |
 | class-transformer | 0.5.1 | MIT | `backend/` |
 | reflect-metadata | 0.2.2 | Apache-2.0 | `backend/` |

@@ -1,10 +1,19 @@
 # ABHILEKH V1 — Database Design
 
-**Status:** PROPOSED (revised 2026-12-03 after the Q-01…Q-06 decisions) — awaiting approval of the revision. This document is the design. The Prisma schema and migrations are written only after approval (IMPLEMENTATION_PLAN Phase 2 gate).
+**Status:** PROPOSED (revised 2026-12-03 after the Q-01…Q-06 decisions) — awaiting approval of the revision, **except §4.2 `users` and §4.3 `auth_sessions`, which are APPROVED** (see below). This document is the design. The Prisma schema and migrations are written only after approval (IMPLEMENTATION_PLAN Phase 2 gate).
+**Approved sections:**
+- **§4.2 `users` and §4.3 `auth_sessions`: APPROVED by the product owner on 2026-12-05** (Phase 5 review), as implemented by migration `20261205000000_users_and_sessions`. The approval covers:
+  - the columns, types and nullability;
+  - the CHECK constraints, unique indexes and RESTRICT foreign keys;
+  - the `users_subject_immutable` trigger;
+  - the SELECT/INSERT/UPDATE-only grants to `abhilekh_app`.
+- `users.primary_department_id` and its index are not part of this approval. They arrive with `departments` in Phase 6.
+- Every other section stays PROPOSED until it is approved.
 **Implementation status (2026-12-04, Q-28):**
 - Prisma 7.10.1 is configured in `database/`.
 - Only the infrastructure baseline migration exists: `audit_events` (§4.17) with its triggers and grants. It is verified by the T-DB suite.
-- All other tables wait for the Phase 2 gate.
+- **Phase 5 (2026-12-05):** migration `20261205000000_users_and_sessions` adds `users` (§4.2, without `primary_department_id`, which needs `departments`) and `auth_sessions` (§4.3), with the CHECKs, the trigger `users_subject_immutable` (I-2) and SELECT/INSERT/UPDATE-only grants. Verified by T-DB-13…17. Applied on the product owner's instruction to start Phase 5. The schema was approved in the Phase 5 review (2026-12-05).
+- All other tables wait for their phases.
 **DBMS:** PostgreSQL 17 (exact patch pinned in INFRASTRUCTURE_DESIGN §2). Version 15 or later is required for `UNIQUE NULLS NOT DISTINCT`.
 **Toolkit:** Prisma ORM and Prisma Migrate (see §6 for what Prisma cannot express).
 
@@ -201,7 +210,7 @@ Notation: **PK** primary key, **FK** foreign key (always `ON DELETE RESTRICT`), 
 | `actor_type` | `USER`, `SYSTEM`, `ANONYMOUS` |
 | `audit_outcome` | `SUCCESS`, `FAILURE`, `DENIED` |
 
-### 4.2 `users`
+### 4.2 `users` — APPROVED 2026-12-05 (except `primary_department_id`)
 
 **Purpose:** the application profile of a person, linked one-to-one to a Keycloak identity. It is authoritative for application status, which AUTH-007 depends on.
 
@@ -227,7 +236,7 @@ Notation: **PK** primary key, **FK** foreign key (always `ON DELETE RESTRICT`), 
 IX: `(primary_department_id)`, `(status)`.
 **Deletion:** never deleted. Deactivation sets status. History, authorship and audit references stay valid.
 
-### 4.3 `auth_sessions` (Q-11)
+### 4.3 `auth_sessions` (Q-11) — APPROVED 2026-12-05
 
 **Purpose:** records Keycloak sessions the backend has observed, so login (first sight of a session) and logout can be audited without parsing Keycloak's internal events. See AUDIT_AND_SECURITY_DESIGN §2.3.
 

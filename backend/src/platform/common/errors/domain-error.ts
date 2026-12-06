@@ -20,6 +20,9 @@ export class DomainError extends Error {
     super(safeDetail ?? title);
     this.name = new.target.name;
   }
+
+  /** Extra response headers (for example WWW-Authenticate on 401). Applied by the exception filter. */
+  responseHeaders?: Record<string, string>;
 }
 
 export class ValidationError extends DomainError {
@@ -55,5 +58,15 @@ export class PreconditionFailedError extends DomainError {
 export class DependencyUnavailableError extends DomainError {
   constructor(code = 'DEPENDENCY_UNAVAILABLE', detail = 'A required service is temporarily unavailable. Try again later.') {
     super(code, 503, 'Service unavailable', detail);
+  }
+}
+
+/** 401. `check` names the failed validation step for logs and audit; it is never sent to the client. */
+export class AuthenticationError extends DomainError {
+  constructor(code: 'AUTH_TOKEN_MISSING' | 'AUTH_TOKEN_INVALID' | 'AUTH_TOKEN_EXPIRED', readonly check: string) {
+    super(code, 401, 'Unauthorized', code === 'AUTH_TOKEN_MISSING' ? 'Authentication is required.'
+      : code === 'AUTH_TOKEN_EXPIRED' ? 'The access token has expired.' : 'The access token is not valid.');
+    // RFC 6750 §3: no error code when credentials are simply absent.
+    this.responseHeaders = { 'WWW-Authenticate': code === 'AUTH_TOKEN_MISSING' ? 'Bearer realm="abhilekh"' : 'Bearer realm="abhilekh", error="invalid_token"' };
   }
 }

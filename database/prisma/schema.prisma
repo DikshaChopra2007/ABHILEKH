@@ -1,8 +1,10 @@
 // ABHILEKH V1 — Prisma schema (Prisma 7.10.1, PostgreSQL 17).
 //
-// Infrastructure baseline: only `audit_events` (DATABASE_DESIGN §4.17), the
-// table whose protection must be proven before any feature is built. The other
-// V1 tables are added in Phase 2 of the implementation plan.
+// Tables so far:
+//   - `audit_events` (DATABASE_DESIGN §4.17): infrastructure baseline;
+//   - `users` and `auth_sessions` (§4.2, §4.3): Phase 5, authentication.
+//     `users.primary_department_id` arrives with `departments` in Phase 6.
+// The other V1 tables are added by the phases that use them.
 //
 // Prisma cannot express everything the design needs (DATABASE_DESIGN §6). Those
 // objects are hand-written SQL appended to the generated migration and are
@@ -75,4 +77,64 @@ model AuditEvent {
   @@index([action, id(sort: Desc)])
   @@index([departmentId, id(sort: Desc)])
   @@map("audit_events")
+}
+
+enum UserStatus {
+  PENDING_PROVISIONING
+  ACTIVE
+  DEACTIVATED
+
+  @@map("user_status")
+}
+
+/// Application profile of a person, linked one-to-one to a Keycloak identity
+/// by `keycloak_subject` (the token `sub`) only. Never deleted: abhilekh_app has
+/// SELECT, INSERT and UPDATE, no DELETE. Hand-written in the migration: CHECK
+/// constraints (username pattern, lowercase email, ACTIVE => subject) and the
+/// trigger users_subject_immutable (a subject, once set, never changes).
+model User {
+  id                String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  keycloakSubject   String?    @unique @map("keycloak_subject") @db.VarChar(255)
+  username          String     @unique @db.VarChar(64)
+  email             String     @unique @db.VarChar(320)
+  fullName          String     @map("full_name") @db.VarChar(200)
+  designation       String?    @db.VarChar(120)
+  serviceNumber     String?    @unique @map("service_number") @db.VarChar(64)
+  status            UserStatus @default(PENDING_PROVISIONING)
+  statusReason      String?    @map("status_reason") @db.VarChar(500)
+  statusChangedAt   DateTime?  @map("status_changed_at") @db.Timestamptz(3)
+  statusChangedById String?    @map("status_changed_by") @db.Uuid
+  lastSeenAt        DateTime?  @map("last_seen_at") @db.Timestamptz(3)
+  createdById       String?    @map("created_by") @db.Uuid
+  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  rowVersion        Int        @default(1) @map("row_version")
+
+  statusChangedBy User?         @relation("UserStatusChangedBy", fields: [statusChangedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  statusChanges   User[]        @relation("UserStatusChangedBy")
+  createdBy       User?         @relation("UserCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdUsers    User[]        @relation("UserCreatedBy")
+  sessions        AuthSession[]
+
+  @@index([status])
+  @@map("users")
+}
+
+/// Keycloak sessions the backend has observed (the token `sid`): first sight
+/// is audited as auth.login, POST /auth/logout ends the row, and a token whose
+/// session has ended is refused. Hand-written: end_reason and ended CHECKs.
+model AuthSession {
+  sessionId      String    @id @map("session_id") @db.VarChar(255)
+  userId         String    @map("user_id") @db.Uuid
+  firstSeenAt    DateTime  @default(now()) @map("first_seen_at") @db.Timestamptz(3)
+  lastSeenAt     DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+  firstIp        String?   @map("first_ip") @db.Inet
+  firstUserAgent String?   @map("first_user_agent") @db.VarChar(512)
+  endedAt        DateTime? @map("ended_at") @db.Timestamptz(3)
+  endReason      String?   @map("end_reason") @db.VarChar(32)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([userId, firstSeenAt(sort: Desc)])
+  @@map("auth_sessions")
 }

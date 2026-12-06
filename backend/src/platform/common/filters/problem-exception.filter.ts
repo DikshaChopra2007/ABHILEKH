@@ -58,6 +58,9 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       res.destroy();
       return;
     }
+    if (exception instanceof DomainError && exception.responseHeaders) {
+      for (const [name, value] of Object.entries(exception.responseHeaders)) res.setHeader(name, value);
+    }
     res.status(body.status).type(PROBLEM_CONTENT_TYPE).json(body);
   }
 }

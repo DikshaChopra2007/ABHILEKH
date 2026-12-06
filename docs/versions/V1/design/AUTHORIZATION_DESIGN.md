@@ -1,6 +1,6 @@
 # ABHILEKH V1 — Authentication and Authorization Design
 
-**Status:** **Security-critical.** Q-01 (permission matrices), Q-02 (cross-department membership), Q-03 (Court Authority grants) and Q-04 (case lifecycle) were **APPROVED by the product owner on 2026-12-03**, with the clarifications built into §6–§8 below. Still open: Q-15 (audit read access), Q-16 (credential setup), Q-27 (Keycloak self-service), and the new interpretation questions Q-30, Q-31, Q-32 and Q-35, which arise from the approved decisions (§12).
+**Status:** **Security-critical.** Q-01 (permission matrices), Q-02 (cross-department membership), Q-03 (Court Authority grants) and Q-04 (case lifecycle) were **APPROVED by the product owner on 2026-12-03**, with the clarifications built into §6–§8 below. Q-16 (credential setup) and Q-27 (Keycloak self-service) were **APPROVED on 2026-12-05** (§12). Still open: Q-15 (audit read access), and the new interpretation questions Q-30, Q-31, Q-32 and Q-35, which arise from the approved decisions (§12).
 **Principle:** Keycloak decides **who you are**. The ABHILEKH backend decides **what you may do**. The frontend decides nothing that matters for security.
 
 ---
@@ -22,7 +22,7 @@ AUTH-001…AUTH-009, DEPT-004, DEPT-005, RBAC-001…RBAC-008, CASE-012, DOC-014,
 | Token lifetimes | Access token **5 min**. SSO session idle 30 min, max 10 h [ASSUMPTION — needs security sign-off]. Refresh token rotation on (revoke refresh token, max reuse 0) |
 | Brute-force detection | On: temporary lockout after 5 failures, escalating wait [ASSUMPTION]. This is the account-lockout control of PRD §4.1 |
 | MFA (AUTH-009) | OTP (TOTP) available. A conditional OTP flow is **required for users in the Keycloak group `mfa-required`**, which the backend keeps in sync for `SUPER_ADMIN`, `DEPARTMENT_ADMIN` and `AUDITOR` [proposal] and is configurable for everyone else |
-| User self-service | Account console profile editing **disabled**; username editing disabled (`editUsernameAllowed=false`). The user may only manage credentials and OTP (Q-27). Email is managed by administrators through ABHILEKH |
+| User self-service | **Q-27, approved 2026-12-05.** Users may manage their own passwords and one-time codes (OTP). Account console profile editing is **disabled**: names and email addresses are managed by administrators, and username editing is disabled (`editUsernameAllowed=false`) |
 | Self-registration | **Disabled** ("administrator-controlled provisioning", PRD §4.1) |
 | Events | Login events and admin events enabled with storage expiry [ASSUMPTION 90 days] (Q-11) |
 
@@ -121,7 +121,10 @@ sequenceDiagram
     end
 ```
 
-- **Credential setup (Q-16):** the proposal is the Keycloak "execute actions" email (`UPDATE_PASSWORD`, plus `CONFIGURE_TOTP` for MFA-required roles), which needs SMTP. The alternative, if SMTP is not available, is an admin-set temporary password with `UPDATE_PASSWORD` required. ABHILEKH never stores or sees passwords.
+- **Credential setup (Q-16, approved 2026-12-05):**
+  - **Development:** an administrator sets a temporary password, and `UPDATE_PASSWORD` is required at first sign-in.
+  - **Production:** a secure, expiring Keycloak password-setup email ("execute actions": `UPDATE_PASSWORD`, plus `CONFIGURE_TOTP` for MFA-required roles). This depends on SMTP being configured; until it is, production onboarding is not ready (PROJECT_STATUS §8, BL-P5-12).
+  - ABHILEKH never stores or sees passwords.
 - **Deactivation:** TX (status DEACTIVATED + reason + audit). Then Keycloak `enabled=false` and logout of all of the user's sessions, with retries. The DB status alone blocks access immediately. Keycloak disablement stops new logins.
 - **Reactivation:** the reverse. Role assignments are **not** restored automatically, because revoked rows stay revoked.
 - **Logout (AUTH-005):** the BFF calls `POST /api/v1/auth/logout`, which records `auth.logout`, marks `auth_sessions.ended_at`, and asks Keycloak to end that session (`sid`). The BFF then destroys its own session and performs RP-initiated logout. **Limitation:** an access token already issued stays cryptographically valid for at most 5 minutes. The backend therefore **rejects tokens whose `sid` is recorded as ended in `auth_sessions`** (a lookup that needs no additional infrastructure). That closes the gap for logout but not for a token stolen before logout: such a token still dies within 5 minutes.
@@ -396,11 +399,14 @@ No authorization data is cached across requests in V1. The cost is about two ind
 
 **Approved (2026-12-03):** Q-01 (matrices, with the clarifications in §7.1), Q-02 (individual cross-department pairings), Q-03 (`RESTRICTED_VIEWER` + mandatory-expiry grants), Q-04 (state machine and read-only rules).
 
+**Approved (2026-12-05, Phase 5 review):**
+
+- **Q-16:** development uses administrator-set temporary passwords; production uses a secure, expiring Keycloak password-setup email, subject to SMTP configuration (§3).
+- **Q-27:** users manage their own passwords and one-time codes; names and email addresses are administrator-managed (§2.1).
+
 **Still open:**
 
 - **Q-15:** auditor scope (platform-only in V1?) and whether Super Admin or Department Admin may read audit records.
-- **Q-16:** provisioning and credential setup method.
-- **Q-27:** Keycloak self-service restrictions.
 - **Q-30 (new):** who may revoke court grants. Proposed: LEAD and INVESTIGATOR (creation stays LEAD-only).
 - **Q-31 (new):** maximum court-grant duration and renewal. Proposed: at most 90 days (configurable); renewal by creating a new grant once the old one has expired or been revoked.
 - **Q-32 (new):** on CLOSED and archived cases, allow access-reducing actions (remove member, revoke grant) and block access-expanding ones (add member, create grant). As a result, court sharing must happen before closure.

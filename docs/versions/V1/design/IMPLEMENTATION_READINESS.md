@@ -173,6 +173,13 @@ Entity relationships were rechecked after the grant-table changes. Every FK uses
 | Q-05 | Option C in production, A in development, B in V2; limitations documented; no claim of centralized key management in V1 | ST §10; AS §5; INF |
 | Q-06 (direction) | Option D preferred; no unmaintained MinIO community image in production; no self-built MinIO; commercial AIStor may be evaluated; S3 abstraction kept; AGPLv3 only after licence review | ST §13; SA AD-05; INF |
 
+### 8.1a Resolved (product owner, 2026-12-05, Phase 5 review)
+
+| ID | Decision | Recorded in |
+|---|---|---|
+| Q-16 | Initial credential setup:<ul><li>**Development:** an administrator sets a temporary password, and the user must change it at first sign-in (`UPDATE_PASSWORD`).</li><li>**Production:** a secure, expiring Keycloak password-setup email ("execute actions", `UPDATE_PASSWORD`). This depends on SMTP configuration.</li></ul>ABHILEKH never stores or sees passwords | AZ §3; `backend/README.md` (users CLI); PROJECT_STATUS §8 (BL-P5-12) |
+| Q-27 | Keycloak self-service:<ul><li>Users may manage their **own passwords and one-time codes (OTP)**.</li><li>**Names and email addresses are administrator-managed**; usernames cannot be edited.</li></ul>Implemented in the realm user profile (`infra/keycloak/user-profile.json`) | AZ §2.1; `infra/README.md` |
+
 ### 8.2 Open
 
 **Blocker** = must be decided before the affected phase starts.
@@ -187,7 +194,6 @@ Entity relationships were rechecked after the grant-table changes. Every FK uses
 | Q-09 | High | Preview scope | PDF, JPEG, PNG inline only | P8 |
 | Q-10 | High | Frontend token handling | Next.js BFF, tokens server-side | Frontend |
 | Q-15 | High | Audit read access | AUDITOR only | P9 |
-| Q-16 | High | Initial credential setup | Keycloak execute-actions email; fallback temporary password | P5 |
 | Q-18 | High | Object Lock mode and retention | GOVERNANCE; retention by records policy | P3 |
 | **Q-30** | Medium | Who may revoke court grants ("authorized investigators")? | LEAD_INVESTIGATOR and INVESTIGATOR revoke; only LEAD creates | P8 |
 | **Q-31** | Medium | Maximum grant duration and renewal | ≤ 90 days (`GRANT_MAX_DAYS`), minimum lead time 1 h; renewal = new grant after the old one ends; no extension endpoint | P8 |
@@ -202,7 +208,6 @@ Entity relationships were rechecked after the grant-table changes. Every FK uses
 | Q-21 | Medium | Document deletion | None in V1 | P8 |
 | Q-23 | Medium | No Redis/BullMQ in V1 | Confirm | P3 |
 | Q-25 | Medium | Backup RPO/RTO | Set by operations | P10 |
-| Q-27 | Medium | Keycloak self-service | Password and OTP only | P3 |
 | Q-28 | Medium | Prisma version and drift spike | **Approved and done**: Prisma 7.10.1, owner and app roles, shadow and test DBs, T-DB suite | — |
 | Q-29 | Medium | Performance workload | Product owner to define | P10 |
 | Q-19 | Low | Display per-case document number | Yes | — |

@@ -225,7 +225,7 @@ Run against `docker compose --profile scan --profile storage up -d`.
 | T-INT-08 ClamAV stopped: upload fails closed (nothing promoted, staging cleaned); recovers after restart | PASS |
 | T-INT-09 object store stopped: upload errors, with no false success; after restart, data intact | PASS |
 | T-INT-10 restart PostgreSQL, Keycloak, ClamAV: Keycloak data (2 realms, 2 users, 16 clients, 90 roles), audit rows and signature version identical | PASS |
-| T-INT-11 dev database has exactly the baseline migration (`_prisma_migrations`, `audit_events`) | PASS |
+| T-INT-11 dev database has exactly the baseline migration (`_prisma_migrations`, `audit_events`) | PASS. Since Phase 5 (2026-12-05): exactly the repository's migrations, tables `_prisma_migrations`, `audit_events`, `auth_sessions`, `users`; PASS |
 | T-INT-12 no value from `.env` or `.env.eval` appears in any file Git would commit; both files are ignored | PASS |
 
 ## 6. Non-destructive operation

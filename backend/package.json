@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node --enable-source-maps dist/main.js",
     "dev": "npm run build && npm start",
-    "test": "tsc -p tsconfig.json && node --enable-source-maps --test --test-concurrency=1 \"build/test/**/*.test.js\""
+    "test": "tsc -p tsconfig.json && node --enable-source-maps --test --test-concurrency=1 \"build/test/**/*.test.js\"",
+    "users": "node --enable-source-maps dist/cli/users.js"
   },
   "dependencies": {
     "@nestjs/common": "11.2.12",
@@ -23,6 +24,7 @@
     "abhilekh-storage": "file:../storage",
     "class-transformer": "0.5.1",
     "class-validator": "0.15.1",
+    "jose": "6.2.19",
     "nestjs-pino": "5.3.2",
     "pino": "10.4.0",
     "pino-http": "11.0.0",

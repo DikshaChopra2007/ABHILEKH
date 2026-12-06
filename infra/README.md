@@ -113,10 +113,24 @@ What it sets up (AUTHORIZATION_DESIGN §2.1):
   - group `mfa-required`
 - **Client secrets** are `${…}` placeholders that Keycloak fills in from the
   environment at import, so no secret is in git.
+- **User profile (Phase 5):** declares the admin-only attribute
+  `abhilekh_user_id`, which provisioning uses to find a user again after a
+  partial failure (Keycloak 26 silently drops undeclared attributes). Username,
+  email and names are editable by administrators only (Q-27, approved
+  2026-12-05: users manage only their own password and one-time codes). The
+  source of truth is `keycloak/user-profile.json`; it is also embedded in the
+  realm file. On an **existing** realm, apply it once (idempotent):
 
-**Not configured yet (Phase 5, AUTH-009, Q-27):** the conditional OTP login flow
-for the `mfa-required` group, and the account-console restriction on profile
-editing.
+  ```powershell
+  node infra/keycloak/apply-user-profile.mjs
+  ```
+
+  `--check` only verifies (exit 1 on a difference). The script logs in as the
+  bootstrap admin from `.env` and prints no credential.
+
+**Not configured yet (AUTH-009):** the conditional OTP login flow for the
+`mfa-required` group. It moves to Phase 6, together with the role-based sync of
+that group (AUTHORIZATION_DESIGN §2.1).
 
 ## First-time setup
 

@@ -1,12 +1,26 @@
 // Per-request context carried through async calls (BACKEND_DESIGN §2 `common`).
-// Phase 4 holds the request ID; the actor, route and audit context are added
-// by the security modules in later phases.
+// It holds the request ID and the client context used by audit records; the
+// security layer (Phase 5) adds the authenticated principal and the route.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 
+/** The authenticated principal, as far as the audit trail needs it (no roles, no tokens). */
+export interface ContextPrincipal {
+  userId?: string;
+  subject: string;
+  username?: string;
+  sessionId?: string;
+}
+
 export interface RequestContextData {
   requestId: string;
+  ip?: string;
+  userAgent?: string;
+  method?: string;
+  /** Route template (e.g. /api/v1/me), never the raw URL with its query string. */
+  route?: string;
+  principal?: ContextPrincipal;
 }
 
 const storage = new AsyncLocalStorage<RequestContextData>();
@@ -30,5 +44,6 @@ export function requestContextMiddleware(req: Request, res: Response, next: Next
   const requestId = typeof incoming === 'string' && UUID.test(incoming) ? incoming.toLowerCase() : randomUUID();
   (req as Request & { id: string }).id = requestId;
   res.setHeader('X-Request-Id', requestId);
-  storage.run({ requestId }, next);
+  const ua = req.headers['user-agent'];
+  storage.run({ requestId, ip: req.ip, userAgent: typeof ua === 'string' ? ua.slice(0, 512) : undefined, method: req.method }, next);
 }

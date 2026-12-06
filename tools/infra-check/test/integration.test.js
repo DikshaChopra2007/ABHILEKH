@@ -241,13 +241,17 @@ test('T-INT-10 restarts: PostgreSQL, Keycloak and ClamAV data survive (counts an
   assert.deepEqual(after, before);
 });
 
-test('T-INT-11 the development database has the baseline migration and nothing else changed', async () => {
+test('T-INT-11 the development database has exactly the repository migrations applied, and no other tables', async () => {
+  // Expected migrations = the directories in database/prisma/migrations (each applied once, finished, not rolled back).
+  const migDir = path.join(REPO, 'database', 'prisma', 'migrations');
+  const expected = fs.readdirSync(migDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
   const owner = db('owner', 'abhilekh');
-  const { rows } = await owner.query(`select migration_name, finished_at is not null as done, rolled_back_at is null as not_rolled_back from _prisma_migrations`);
+  const { rows } = await owner.query(`select migration_name, finished_at is not null as done, rolled_back_at is null as not_rolled_back from _prisma_migrations order by migration_name`);
   const tables = (await owner.query(`select tablename from pg_tables where schemaname='public' order by 1`)).rows.map((r) => r.tablename);
   await owner.end();
-  assert.deepEqual(rows, [{ migration_name: '20261204000000_audit_events_baseline', done: true, not_rolled_back: true }]);
-  assert.deepEqual(tables, ['_prisma_migrations', 'audit_events']);
+  assert.deepEqual(rows, expected.map((m) => ({ migration_name: m, done: true, not_rolled_back: true })));
+  // Explicit list: a table that no migration declares is a failure (Phase 5 added users and auth_sessions).
+  assert.deepEqual(tables, ['_prisma_migrations', 'audit_events', 'auth_sessions', 'users']);
 });
 
 test('T-INT-12 no secret value from .env or .env.eval appears in any file Git would commit', () => {

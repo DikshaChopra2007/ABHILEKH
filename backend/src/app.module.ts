@@ -1,8 +1,8 @@
 // Root module of the modular monolith (AD-01, BACKEND_DESIGN §2–§4).
 //
-//   platform/  config, common, database, storage, logging, health   ← this phase
-//   security/  auth, authorization, audit                           ← Phases 5–6
-//   modules/   reference-data, users, departments, cases, documents ← Phases 5–8
+//   platform/  config, common, database, storage, identity-provider, logging, health
+//   security/  auth (Phase 5), audit writer (Phase 5; full module Phase 9), authorization (Phase 6)
+//   modules/   users (Phase 5: services only); departments, cases, documents (Phases 6–8)
 //
 // Dependency rule (BACKEND_DESIGN §3): platform never imports from security
 // or modules; security imports platform only; modules import platform,
@@ -12,8 +12,12 @@ import type { AppConfig } from './platform/config/app-config';
 import { ConfigModule } from './platform/config/config.module';
 import { DatabaseModule } from './platform/database/database.module';
 import { HealthModule } from './platform/health/health.module';
+import { IdentityProviderModule } from './platform/identity-provider/identity-provider.module';
 import { LoggingModule } from './platform/logging/logging.module';
 import { StorageModule } from './platform/storage/storage.module';
+import { AuditModule } from './security/audit/audit.module';
+import { AuthModule } from './security/auth/auth.module';
+import { UsersModule } from './modules/users/users.module';
 
 @Module({})
 export class AppModule {
@@ -25,7 +29,11 @@ export class AppModule {
         LoggingModule.forRoot(config),
         DatabaseModule,
         StorageModule,
+        IdentityProviderModule,
         HealthModule,
+        AuditModule,
+        AuthModule, // registers the global guards: every route needs a valid token unless @Public()
+        UsersModule,
         ...extraImports,
       ],
     };

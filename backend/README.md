@@ -1,6 +1,10 @@
 # ABHILEKH V1 — Backend (NestJS)
 
-Modular-monolith API (AD-01, BACKEND_DESIGN.md). **Phase 4 (foundation) only:** configuration, logging, error handling, validation, database and storage wiring, health checks. **No business modules yet.**
+Modular-monolith API (AD-01, BACKEND_DESIGN.md).
+
+- **Phase 4 (foundation):** configuration, logging, error handling, validation, database and storage wiring, health checks.
+- **Phase 5 (authentication and users):** Keycloak access-token validation on every route, identity mapping by `sub`, observed sessions, `/me`, `/auth/logout`, and user provisioning and lifecycle (service + operator CLI).
+- **No business modules and no roles or permissions yet** (Phase 6).
 
 ## Run (development)
 
@@ -26,6 +30,30 @@ cd backend; npm ci; npm run dev
 - Liveness: `GET /api/v1/health/live`. Readiness: `GET /api/v1/health/ready` (200, or 503 with a minimal body).
 - OpenAPI: `http://127.0.0.1:3000/api/docs` (UI) and `/api/docs/openapi.json`. Off by default in production.
 - Configuration comes from the repository's root `.env`. Every backend key is optional in development; see the "Backend" section of `.env.example`.
+- **Every route except the two health endpoints needs `Authorization: Bearer <Keycloak access token>`** for a user provisioned in ABHILEKH.
+
+### Users (operator CLI, Phase 5)
+
+User administration has no HTTP API until the permission layer exists (Phase 6). Operators run:
+
+```powershell
+cd backend; npm run build; npm run users -- provision --username io.sharma --email io.sharma@example.test --full-name "Synthetic Officer"
+```
+
+Other commands: `retry --user-id <id>`, `deactivate --user-id <id> --reason "<text>"`, `activate --user-id <id> --reason "<text>"`. Each prints a one-line JSON summary and is audited with actor `SYSTEM`.
+
+The new Keycloak user must set a password at first sign-in (`UPDATE_PASSWORD`). How they first get access is decided by **Q-16 (approved 2026-12-05)**:
+
+- **Development:** an administrator sets a temporary password in the Keycloak admin console (Users → the user → Credentials).
+- **Production:** a secure, expiring Keycloak password-setup email. This needs SMTP and is not built yet (PROJECT_STATUS §8, BL-P5-12).
+
+ABHILEKH never stores, asks for or prints a password.
+
+One-time realm step on an existing development stack (the realm file is imported on first start only):
+
+```powershell
+node infra/keycloak/apply-user-profile.mjs
+```
 
 ```powershell
 cd backend; npm run typecheck; npm test
@@ -42,7 +70,8 @@ backend/
 ├── src/
 │   ├── main.ts                      process entry: load .env (dev only) → validate config → listen
 │   ├── bootstrap.ts                 the HTTP pipeline (shared by main.ts and the tests)
-│   ├── app.module.ts                root module; platform modules only (Phase 4)
+│   ├── app.module.ts                root module
+│   ├── cli/users.ts                 operator CLI: provision, retry, deactivate, activate
 │   └── platform/
 │       ├── config/                  zod-validated AppConfig (fail fast, key names only), .env loading
 │       ├── common/
@@ -53,15 +82,24 @@ backend/
 │       │   └── validation/          global ValidationPipe (whitelist, no implicit conversion)
 │       ├── database/                PrismaService (uses the database/ package, role abhilekh_app)
 │       ├── storage/                 EVIDENCE_STORE provider (uses the storage/ package)
+│       ├── identity-provider/       Keycloak Admin REST adapter behind IdentityProviderPort
 │       ├── logging/                 nestjs-pino: JSON logs, request IDs, redaction
-│       └── health/                  /health/live, /health/ready
+│       └── health/                  /health/live, /health/ready (the only @Public routes)
+│   ├── security/
+│   │   ├── auth/                    TokenVerifier (jose), JwtAuthGuard + ActorGuard (global), ActorResolver,
+│   │   │                            /me, /auth/logout, observed sessions
+│   │   └── audit/                   AuditService (writer only; allow-listed metadata)
+│   └── modules/
+│       └── users/                   UserProvisioningService (Workflow A, lifecycle)
 └── test/
-    ├── unit/                        config and validation mapping (no network)
-    ├── e2e/                         the real app over HTTP against the dev stack
-    └── support/                     test app factory, TEST-ONLY probe module
+    ├── unit/                        config, validation, auth building blocks (no network)
+    ├── e2e/                         the real app over HTTP against the dev stack:
+    │                                  auth-tokens: forged tokens from a TEST-ONLY issuer
+    │                                  auth-keycloak: real Keycloak login (code + PKCE), provisioning, logout
+    └── support/                     test app factory, TEST-ONLY probe module, fake issuer, Keycloak helpers
 ```
 
-Planned directories (`security/` and `modules/`) are created in later phases (BACKEND_DESIGN §4). Dependency rule (§3): `platform` never imports `security` or `modules`.
+`security/authorization/` (permission matrix, `PermissionGuard`, policies) arrives in Phase 6 (BACKEND_DESIGN §4). Dependency rule (§3): `platform` never imports `security` or `modules`.
 
 ## Architectural decisions (Phase 4)
 
@@ -78,8 +116,26 @@ Planned directories (`security/` and `modules/`) are created in later phases (BA
 | B-09 | Readiness checks PostgreSQL (`SELECT 1` as `abhilekh_app`), the object store (`EvidenceStore.checkReadiness`: lock configuration plus a staging write probe), Keycloak (discovery → JWKS has keys) and ClamAV (`PING`, only when `SCAN_MODE=required`). The checks run in parallel, each attempt under `HEALTH_CHECK_TIMEOUT_MS`. **Transient** failures (timeout, connection refused/reset, HTTP 5xx) get `HEALTH_CHECK_RETRIES` bounded retries (default 1, 250 ms apart); **genuine** failures (HTTP 4xx, no JWKS keys, storage denied/integrity, bad credentials) fail at once. A background warm-up probe runs during `HEALTH_STARTUP_GRACE_MS` (default 120 s) and logs readiness; grace only lowers the log level, it never reports ready early | API_DESIGN §2. Keycloak dev mode refuses connections for ~25 s after a restart and its first answers can exceed 3 s (measured). The ClamAV probe moves into the malware-scan module in Phase 8 |
 | B-10 | JSON body limit 100 KB; uploads will use a streaming multipart parser (busboy, Phase 8). No multer | BACKEND_DESIGN §10 |
 | B-11 | CORS off unless `APP_CORS_ORIGINS` lists explicit origins (`*` refused) | Same-origin BFF by default |
-| B-12 | No authentication yet. The health endpoints are the only routes, and both are Public by design (API_DESIGN §1.2). Guards (`JwtAuthGuard`, `PermissionGuard`, deny by default) arrive in Phase 5 | Scope |
+| B-12 | ~~No authentication yet~~ Superseded by B-13 (Phase 5) | — |
+
+## Architectural decisions (Phase 5)
+
+| # | Decision | Reason |
+|---|---|---|
+| B-13 | **Authentication by default.** `JwtAuthGuard` then `ActorGuard` are global `APP_GUARD`s; only handlers marked `@Public()` skip them, and a test (B-AUTH-12) enumerates every route and asserts the public list is exactly `/health/live`, `/health/ready` | API_DESIGN §1.2; a forgotten decorator can never expose a route |
+| B-14 | Token validation with **`jose` 6.2.19** (MIT, no dependencies), every check of AUTHORIZATION_DESIGN §2.3: RS256 only, signature by `kid` from the JWKS (10 min cache, refetch on unknown `kid` with a 30 s cooldown), exact `iss`, `aud` ∋ `abhilekh-api`, `azp` ∈ allow-list, `typ` = `Bearer`, `exp`/`nbf`/`iat` with 30 s tolerance, `sub` ≤ 255. JWKS location comes from the issuer's discovery document, whose `issuer` must match | As designed |
+| B-15 | **Identity provider unreachable = 503**, never 401 | A 401 would tell a client with a good token to log in again, and would hide an outage |
+| B-16 | **Mapping by `sub` only**, one query per request, no cache. Roles and groups in the token are ignored. Unprovisioned → 403 `USER_NOT_PROVISIONED`; not ACTIVE → `USER_NOT_ACTIVE`; ended session → `SESSION_ENDED` | AUTHORIZATION_DESIGN §2.4, §10, §11 |
+| B-17 | **Observed sessions:** the first request with a new `sid` inserts `auth_sessions` and writes `auth.login` in one transaction (exactly once, also under concurrency). If session tracking fails, the request fails closed (503), because logout could not be enforced for it | AUDIT_AND_SECURITY_DESIGN §2.3 |
+| B-18 | **Logout** ends the session locally first (that alone blocks the token), audits it, then ends the Keycloak session. If Keycloak cannot be told: still 204, with a `Warning` header and a `user.idp_sync_failed` audit row. Repeating it is a no-op | API_DESIGN §3 |
+| B-19 | **Denial audit is rate-limited** (1 row per source IP or subject, per reason, per minute, with the suppressed count); app-log lines likewise. Tokens are never logged (B-AUTH-13) | AUDIT_AND_SECURITY_DESIGN §2.4, §2.5 |
+| B-20 | **Provisioning saga** (Workflow A) with idempotent retry by the Keycloak attribute `abhilekh_user_id`, never by username or email. A Keycloak account with the same username but no link is **never adopted** (stays `PENDING_PROVISIONING`, `CONFLICT`) | AUTHORIZATION_DESIGN §3; prevents account takeover |
+| B-21 | **User administration has no HTTP API yet**; an operator CLI (actor `SYSTEM`, audited) calls the same service. The `/users` API arrives with the permission layer (Phase 6) | An admin API without `PermissionGuard` would be an unauthenticated-privilege hole |
+| B-22 | Keycloak user profile: declares `abhilekh_user_id` (admin-only) and makes username, email and names admin-editable only. Applied by `infra/keycloak/apply-user-profile.mjs` and included in the realm file | Keycloak 26 silently drops undeclared attributes, which would break B-20. Profile editing per Q-27 (proposal) |
+| B-23 | `firstName`/`lastName` in Keycloak are derived from `full_name` (last word = last name) | Keycloak 26's default profile requires both; otherwise users get a profile form at first login |
+| B-24 | Minimal **`AuditService`** (writer, allow-listed metadata per action, context from the request). Query API and the full catalogue are Phase 9 | Needed now for auth and user events |
 
 ## Not in this phase (by design)
 
-Auth guards, throttling, audit service, `TransactionRunner` and Prisma error mapping, Keycloak admin client, malware-scan module, upload pipeline, business modules, ESLint boundary rules, the backend container image (`app` profile).
+- Phase 6: roles, departments and memberships; `PermissionGuard` and the permission matrix; the `/users` HTTP API; `primary_department_id`; `mfa-required` group sync and the conditional OTP flow (AUTH-009).
+- Later: throttling, `TransactionRunner` and Prisma error mapping, the audit query API, malware-scan module, upload pipeline, business modules, ESLint boundary rules, the backend container image (`app` profile).

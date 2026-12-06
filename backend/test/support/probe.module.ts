@@ -5,6 +5,7 @@ import { Body, Controller, Get, Module, Post } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { ConflictError } from '../../src/platform/common/errors/domain-error';
+import { Public } from '../../src/platform/common/http/public.decorator';
 
 class NestedDto {
   @IsString() @MaxLength(10)
@@ -27,6 +28,8 @@ export class ProbeDto {
 
 export const SECRET_IN_ERROR = 'postgresql://abhilekh_app:do-not-leak@db.internal:5432/abhilekh';
 
+// Public so the pipeline tests need no token; the route-coverage test excludes TEST-ONLY controllers.
+@Public()
 @Controller({ path: '__probe', version: '1' })
 class ProbeController {
   @Post('echo')

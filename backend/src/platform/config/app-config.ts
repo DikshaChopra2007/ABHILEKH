@@ -20,7 +20,16 @@ export interface AppConfig {
   env: AppEnv;
   http: { host: string; port: number; corsOrigins: string[]; trustProxyHops: number };
   database: { url: string; poolMax: number };
-  oidc: { issuer: string };
+  oidc: {
+    issuer: string;
+    /** Required in every access token's `aud` (AUTHORIZATION_DESIGN §2.3). */
+    audience: string;
+    /** Allowed values of `azp` (the client that obtained the token). */
+    allowedAzp: string[];
+    jwksTimeoutMs: number;
+    /** Keycloak Admin REST API (service account abhilekh-backend-admin); secret absent = provisioning unavailable. */
+    admin: { baseUrl: string; realm: string; clientId: string; clientSecret?: string; timeoutMs: number };
+  };
   storage: StorageConfig;
   scan: { mode: ScanMode; host: string; port: number; timeoutMs: number };
   health: { checkTimeoutMs: number; checkRetries: number; startupGraceMs: number };
@@ -48,6 +57,12 @@ const schema = z.object({
   DATABASE_POOL_MAX: int(1, 100).default(10),
   OIDC_ISSUER: z.url({ protocol: /^https?$/ }).optional(),
   KEYCLOAK_PORT: int(1, 65535).default(8080),
+  OIDC_AUDIENCE: z.string().min(1).max(255).default('abhilekh-api'),
+  OIDC_ALLOWED_AZP: z.string().min(1).default('abhilekh-web'),
+  OIDC_JWKS_TIMEOUT_MS: int(500, 30000).default(5000),
+  KC_BACKEND_ADMIN_CLIENT_ID: z.string().min(1).max(255).default('abhilekh-backend-admin'),
+  KC_BACKEND_ADMIN_CLIENT_SECRET: z.string().min(16).optional(),
+  KC_ADMIN_TIMEOUT_MS: int(500, 60000).default(10000),
   SCAN_MODE: z.enum(['required', 'disabled']).default('required'),
   CLAMAV_HOST: z.string().min(1).default('127.0.0.1'),
   CLAMAV_PORT: int(1, 65535).default(3310),
@@ -91,6 +106,12 @@ export function loadConfig(env: Env): AppConfig {
     problems.push('OIDC_ISSUER: must use https in production');
   }
 
+  // The admin API base and realm are derived from the issuer (…/realms/<realm>).
+  const realmMatch = issuer ? /^(https?:\/\/.+)\/realms\/([^/]+)\/?$/.exec(issuer) : null;
+  if (issuer && !realmMatch) problems.push('OIDC_ISSUER: must have the form <base>/realms/<realm>');
+  if (production && !e.KC_BACKEND_ADMIN_CLIENT_SECRET) problems.push('KC_BACKEND_ADMIN_CLIENT_SECRET: required in production');
+  const allowedAzp = e.OIDC_ALLOWED_AZP.split(',').map((s) => s.trim()).filter(Boolean);
+
   if (production && e.SCAN_MODE !== 'required') problems.push('SCAN_MODE: must be "required" in production (Q-08)');
 
   const corsOrigins = e.APP_CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean);
@@ -110,7 +131,19 @@ export function loadConfig(env: Env): AppConfig {
     env: e.APP_ENV,
     http: { host: e.APP_HOST, port: e.APP_PORT, corsOrigins, trustProxyHops: e.APP_TRUST_PROXY_HOPS },
     database: { url: dbUrl!, poolMax: e.DATABASE_POOL_MAX },
-    oidc: { issuer: issuer!.replace(/\/$/, '') },
+    oidc: {
+      issuer: issuer!.replace(/\/$/, ''),
+      audience: e.OIDC_AUDIENCE,
+      allowedAzp,
+      jwksTimeoutMs: e.OIDC_JWKS_TIMEOUT_MS,
+      admin: {
+        baseUrl: realmMatch![1],
+        realm: decodeURIComponent(realmMatch![2]),
+        clientId: e.KC_BACKEND_ADMIN_CLIENT_ID,
+        clientSecret: e.KC_BACKEND_ADMIN_CLIENT_SECRET,
+        timeoutMs: e.KC_ADMIN_TIMEOUT_MS,
+      },
+    },
     storage: storage!,
     scan: { mode: e.SCAN_MODE, host: e.CLAMAV_HOST, port: e.CLAMAV_PORT, timeoutMs: e.SCAN_TIMEOUT_MS },
     health: { checkTimeoutMs: e.HEALTH_CHECK_TIMEOUT_MS, checkRetries: e.HEALTH_CHECK_RETRIES, startupGraceMs: e.HEALTH_STARTUP_GRACE_MS },

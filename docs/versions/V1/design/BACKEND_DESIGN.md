@@ -13,8 +13,9 @@ Versions are pinned exactly in `package.json` / lockfile at Phase 4. The exact p
   - tests use `node:test` on `tsc` output, not jest (§4);
   - one root `.env` instead of `backend/.env.example`;
   - problem `type` values are URNs.
-- **Readiness resilience (Phase 1 review):** bounded retries for transient dependency failures only, plus a logged startup grace that never reports ready early (`HEALTH_CHECK_RETRIES`, `HEALTH_STARTUP_GRACE_MS`; B-09).
-- **Not yet built:** everything from §7 onward (auth guards, throttling, audit, `TransactionRunner`), the ESLint boundary rules (§3), and all business modules.
+- **Readiness resilience (Phase 4 review):** bounded retries for transient dependency failures only, plus a logged startup grace that never reports ready early (`HEALTH_CHECK_RETRIES`, `HEALTH_STARTUP_GRACE_MS`; B-09).
+- **Phase 5 (2026-12-05), authentication and users:** `security/auth` (global `JwtAuthGuard` + `ActorGuard`, `TokenVerifier` with `jose`, `ActorResolver`, `/me`, `/auth/logout`, observed sessions), a minimal `security/audit` writer, `platform/identity-provider` (Keycloak Admin adapter), `modules/users` (`UserProvisioningService`) and an operator CLI. 62 backend tests. Decisions B-13…B-24 in `backend/README.md`. Deviations: the `/users` HTTP API is deferred to Phase 6 (it needs `PermissionGuard`); `@Public` lives in `platform/common/http` so health can use it without a platform → security import.
+- **Not yet built:** `PermissionGuard` and policies (§7, Phase 6), throttling, `TransactionRunner`, the audit query API, the ESLint boundary rules (§3), and all business modules.
 
 ---
 
