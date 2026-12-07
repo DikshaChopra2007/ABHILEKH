@@ -50,6 +50,13 @@ const METADATA_ALLOW_LIST = {
 
 export type AuditAction = keyof typeof METADATA_ALLOW_LIST;
 
+/**
+ * Actions recorded only as refusals (AUDIT_AND_SECURITY_DESIGN §2.2): successful reads of
+ * metadata are not audited by design. A SUCCESS or FAILURE row for one is a coding error.
+ * user.read and department.read approved 2026-12-07 (M1–M4 audit).
+ */
+export const DENIED_ONLY_ACTIONS: ReadonlySet<AuditAction> = new Set<AuditAction>(['user.read', 'department.read']);
+
 export interface AuditActorInput {
   type: 'USER' | 'SYSTEM' | 'ANONYMOUS';
   userId?: string;
@@ -73,7 +80,11 @@ export interface AuditEventInput {
 
 const MAX_STRING = 500;
 
-/** Keeps allow-listed keys only; strings truncated; only primitives and arrays of primitives. */
+/**
+ * Keeps allow-listed keys only; strings truncated; only primitives, null and arrays of
+ * primitives. null is kept at the top level so before/after states such as "no primary
+ * department" are recorded (rule 5), not silently dropped.
+ */
 export function sanitizeMetadata(action: AuditAction, metadata: Record<string, unknown> | undefined): Prisma.InputJsonObject | undefined {
   if (!metadata) return undefined;
   const allowed = new Set<string>(METADATA_ALLOW_LIST[action]);
@@ -84,9 +95,10 @@ export function sanitizeMetadata(action: AuditAction, metadata: Record<string, u
     if (Array.isArray(v)) return v.slice(0, 50).map(clean).filter((x): x is Prisma.InputJsonValue => x !== undefined);
     return undefined;
   };
-  const out: Record<string, Prisma.InputJsonValue> = {};
+  const out: Record<string, Prisma.InputJsonValue | null> = {};
   for (const [k, v] of Object.entries(metadata)) {
     if (!allowed.has(k)) continue;
+    if (v === null) { out[k] = null; continue; }
     const c = clean(v);
     if (c !== undefined) out[k] = c;
   }
@@ -118,6 +130,7 @@ export class AuditService {
   }
 
   private toRow(event: AuditEventInput): Prisma.AuditEventCreateInput {
+    if (DENIED_ONLY_ACTIONS.has(event.action) && event.outcome !== 'DENIED') throw new Error(`audit action ${event.action} is DENIED-only`);
     const ctx = RequestContext.current();
     const p = ctx?.principal;
     const actor: AuditActorInput = event.actor ?? (p ? { type: 'USER', userId: p.userId, subject: p.subject, username: p.username, sessionId: p.sessionId } : { type: 'ANONYMOUS' });

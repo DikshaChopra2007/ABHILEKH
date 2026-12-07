@@ -6,7 +6,7 @@
 - V1 infrastructure (Phase 3): complete.
 - **Backend foundation (Phase 4): implemented and verified.**
 - **Authentication and application users (Phase 5): implemented and verified. Accepted for the development environment on 2026-12-05**, subject to the corrections and decisions in §7; production readiness depends on the backlog in §8. The `/users` HTTP API waits for Phase 6.
-- **Departments and authorization (Phase 6): design approved; implementation authorized milestone by milestone (C13-12, approved 2026-12-07).** Milestone M0 (design documents brought into agreement with the approved decisions) is in progress; no Phase 6 code, schema or migration exists yet. Each milestone stops for product-owner review; M1 runs only on the isolated Phase 6 test environment ([`PHASE_6_FINAL_DESIGN_PROPOSAL.md`](versions/V1/design/PHASE_6_FINAL_DESIGN_PROPOSAL.md) §0e, §12).
+- **Departments and authorization (Phase 6): M1–M8 implemented and tested on the isolated test stack (2026-12-07); awaiting product-owner review; not committed.** Results, deviations and what is not yet verified (real-Keycloak checks B-KC, the end-to-end last-Super-Admin 409 and bootstrap success, which need a fresh isolated database) are in [`PHASE_6_REPORT.md`](versions/V1/PHASE_6_REPORT.md). The development database is still at the Phase 5 schema (migration not approved).
 - Not started: cases and documents (Phases 7–8), and the frontend.
 **Evidence:** [`INFRASTRUCTURE_VERIFICATION.md`](versions/V1/design/INFRASTRUCTURE_VERIFICATION.md) (test results), [`OBJECT_STORE_EVALUATION.md`](versions/V1/design/OBJECT_STORE_EVALUATION.md) (Q-06), [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md).
 

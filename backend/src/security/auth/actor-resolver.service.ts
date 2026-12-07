@@ -88,8 +88,10 @@ export class ActorResolver {
     });
   }
 
-  /** First sight of a Keycloak session = the login event (§2.3). Exactly one audit row per session. */
-  /** Returns the session's owner and end time as stored after the insert attempt (a concurrent first request may have won). */
+  /**
+   * First sight of a Keycloak session = the login event (§2.3). Exactly one audit row per session.
+   * Returns the session's owner and end time as stored after the insert attempt (a concurrent first request may have won).
+   */
   private async recordNewSession(userId: string, sessionId: string): Promise<{ userId: string; endedAt: Date | null }> {
     const ctx = RequestContext.current();
     try {

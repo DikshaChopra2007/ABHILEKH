@@ -20,11 +20,14 @@ export interface NewIdpUser {
 export interface IdpUser {
   id: string;
   username: string;
+  /** Lowercased; absent when the account has none. Retry links only on username AND email match (D-12b). */
+  email?: string;
   enabled: boolean;
   appUserId?: string;
 }
 
-export type IdpErrorCode = 'NOT_CONFIGURED' | 'UNAVAILABLE' | 'CONFLICT' | 'REJECTED' | 'NOT_FOUND';
+/** EMAIL_UNAVAILABLE: the provider could not send an email (no SMTP configured, BL-P5-12). */
+export type IdpErrorCode = 'NOT_CONFIGURED' | 'UNAVAILABLE' | 'CONFLICT' | 'REJECTED' | 'NOT_FOUND' | 'EMAIL_UNAVAILABLE';
 
 /** Safe to log: a code and an HTTP status, never the provider's response body. */
 export class IdentityProviderError extends Error {
@@ -46,4 +49,12 @@ export interface IdentityProviderPort {
   logoutUser(idpUserId: string): Promise<void>;
   /** Ends one session (the token `sid`). An unknown or already-ended session is not an error. */
   endSession(sessionId: string): Promise<void>;
+  /** Sets the account's email (emailVerified=false). CONFLICT if another account has it. */
+  updateEmail(idpUserId: string, email: string): Promise<void>;
+  /**
+   * Asks the provider to email the person a link to perform `actions` (D-12: UPDATE_PASSWORD
+   * only). The provider sends the email; ABHILEKH never sees a credential. EMAIL_UNAVAILABLE
+   * when the provider cannot send email.
+   */
+  sendRequiredActionsEmail(idpUserId: string, actions: string[]): Promise<void>;
 }

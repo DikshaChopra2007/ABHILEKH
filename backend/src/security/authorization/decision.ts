@@ -1,6 +1,6 @@
 // Policy decisions (AUTHORIZATION_DESIGN §9): Allow, NotVisible (404), Forbidden
 // (403), or a state conflict (409/422) — services turn them into DomainErrors.
-import { ConflictError, DomainError, ForbiddenError, NotVisibleError } from '../../platform/common/errors/domain-error';
+import { ConflictError, ForbiddenError, NotVisibleError, UnprocessableError, type DomainError } from '../../platform/common/errors/domain-error';
 
 export type Decision =
   | { readonly kind: 'ALLOW' }
@@ -25,25 +25,25 @@ const DETAILS: Record<string, string> = {
   USER_NOT_ACTIVE: 'The user is deactivated.',
   DEPARTMENT_INACTIVE: 'The department is inactive.',
   NOT_A_MEMBER: 'The user has no active membership of this department.',
+  NOT_DEACTIVATED: 'Only a deactivated user can be activated.',
+  ROLE_REQUIRES_DEPARTMENT: 'Department roles need a department.',
 };
 
 export function detailFor(reason: string): string | undefined {
   return DETAILS[reason];
 }
 
-class UnprocessableError extends DomainError {
-  constructor(code: string, detail: string) {
-    super(code, 422, 'Unprocessable', detail);
+/** The client-facing DomainError for a refusal. */
+export function errorFor(d: Exclude<Decision, { kind: 'ALLOW' }>): DomainError {
+  switch (d.kind) {
+    case 'NOT_VISIBLE': return new NotVisibleError(d.reason);
+    case 'FORBIDDEN': return new ForbiddenError(d.reason, detailFor(d.reason));
+    case 'CONFLICT': return new ConflictError(d.reason, detailFor(d.reason) ?? 'The request conflicts with the current state.');
+    case 'UNPROCESSABLE': return new UnprocessableError(d.reason, detailFor(d.reason) ?? 'The request cannot be processed.');
   }
 }
 
 /** Throws the DomainError for a non-ALLOW decision. */
 export function enforce(d: Decision): void {
-  switch (d.kind) {
-    case 'ALLOW': return;
-    case 'NOT_VISIBLE': throw new NotVisibleError(d.reason === 'NOT_FOUND' ? undefined : d.reason);
-    case 'FORBIDDEN': throw new ForbiddenError(d.reason, detailFor(d.reason));
-    case 'CONFLICT': throw new ConflictError(d.reason, detailFor(d.reason) ?? 'The request conflicts with the current state.');
-    case 'UNPROCESSABLE': throw new UnprocessableError(d.reason, detailFor(d.reason) ?? 'The request cannot be processed.');
-  }
+  if (d.kind !== 'ALLOW') throw errorFor(d);
 }

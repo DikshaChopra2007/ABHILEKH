@@ -125,8 +125,3 @@ export function couldHold(subject: AuthorizationSubject, p: Permission): boolean
     }
   }
 }
-
-/** Capabilities for GET /me (a UI hint, never a security control): permissions the subject could exercise somewhere. */
-export function capabilitiesOf(subject: AuthorizationSubject): Permission[] {
-  return (Object.keys(PERMISSIONS) as Permission[]).filter((p) => PERMISSIONS[p] !== 'CASE' && couldHold(subject, p)).sort();
-}

@@ -11,7 +11,7 @@
 // action: services run the policy after loading the target (§6.2, §6.4, §7).
 import { Injectable, Logger, type CanActivate, type ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { ForbiddenError, NotVisibleError } from '../../platform/common/errors/domain-error';
+import { ForbiddenError, NotVisibleError, ValidationError } from '../../platform/common/errors/domain-error';
 import { IS_PUBLIC } from '../../platform/common/http/public.decorator';
 import { AuditService } from '../audit/audit.service';
 import type { AuthenticatedRequest } from '../auth/actor';
@@ -46,10 +46,17 @@ export class PermissionGuard implements CanActivate {
       throw new ForbiddenError();
     }
 
-    if (reqd.departmentParam && scopeOf(p) === 'DEPARTMENT') {
+    if (reqd.departmentParam) {
+      if (scopeOf(p) !== 'DEPARTMENT') {
+        // A declaration error: departmentParam only makes sense for a DEPARTMENT permission. Deny.
+        this.logger.error({ handler: `${ctx.getClass().name}.${ctx.getHandler().name}` }, 'departmentParam on a non-department permission: denied');
+        throw new ForbiddenError();
+      }
       const d = req.params?.[reqd.departmentParam];
-      if (typeof d !== 'string' || !UUID.test(d) || !hasInDepartment(actor, p, d)) {
-        await this.deny(reqd, 'NOT_VISIBLE', typeof d === 'string' && UUID.test(d) ? d : undefined);
+      // The same 400 for every caller, before any authorization answer (API_DESIGN §1.5: invalid UUID → 400).
+      if (typeof d !== 'string' || !UUID.test(d)) throw new ValidationError([{ field: reqd.departmentParam, code: 'IS_UUID', message: 'must be a UUID' }]);
+      if (!hasInDepartment(actor, p, d)) {
+        await this.deny(reqd, 'NOT_VISIBLE', d);
         throw new NotVisibleError();
       }
     }

@@ -12,20 +12,31 @@
 //   ATTRIBUTE (never by username or email), so a retry can never create a
 //   duplicate or adopt someone else's Keycloak account.
 //
-//   deactivate: TX  ACTIVE → DEACTIVATED, end every observed session, audit.
-//               The database status alone blocks access on the next request;
+//   deactivate: D-15 (Phase 6): one TX under the Super Admin lock ends every
+//               membership, revokes every grant, ACTIVE → DEACTIVATED, ends sessions;
 //               then Keycloak disable + logout of all sessions (3 attempts).
-//   activate:   the reverse; roles are not restored (Phase 6).
+//   activate:   DEACTIVATED → ACTIVE; nothing is restored (D-15): the user returns
+//               with no memberships and no roles.
 //
 // No network call runs inside a transaction. HTTP endpoints for these
 // operations need the permission layer and arrive in Phase 6; until then the
 // operator CLI (src/cli/users.ts) is the only caller, with actor SYSTEM.
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Prisma, type User } from 'abhilekh-database';
-import { ConflictError, ForbiddenError, NotVisibleError, ValidationError, type FieldError } from '../../platform/common/errors/domain-error';
+import { ConflictError, DependencyUnavailableError, ForbiddenError, NotVisibleError, ValidationError, type FieldError } from '../../platform/common/errors/domain-error';
 import { PrismaService } from '../../platform/database/prisma.service';
 import { IDENTITY_PROVIDER, IdentityProviderError, type IdentityProviderPort } from '../../platform/identity-provider/identity-provider.port';
-import { AuditService, type AuditActorInput } from '../../security/audit/audit.service';
+import { AuditService } from '../../security/audit/audit.service';
+import { canProvision, type TargetSnapshot } from '../../security/authorization/admin-rules';
+import type { Decision } from '../../security/authorization/decision';
+import { refuse, requireAllowed, withDenialAudit } from '../../security/authorization/denial';
+import { ROLES, type RoleCode } from '../../security/authorization/roles';
+import type { AuthorizationSubject } from '../../security/authorization/subject';
+import { loadTargetSnapshot } from '../../security/authorization/target-snapshot';
+import { RequestContext } from '../../platform/common/context/request-context';
+import { takeSuperAdminLock, wouldRemoveLastSuperAdmin } from '../../security/authorization/super-admin-lock';
+import { endMembershipInTx } from '../departments/memberships.service';
+import { historyActor, type OperationActor } from '../../security/auth/operation-actor';
 
 export interface ProvisionInput {
   username: string;
@@ -35,14 +46,30 @@ export interface ProvisionInput {
   serviceNumber?: string;
 }
 
-/** Who performs the operation: a user (Phase 6 HTTP API) or SYSTEM (operator CLI). */
-export type OperationActor = AuditActorInput & ({ type: 'USER'; userId: string } | { type: 'SYSTEM' });
+export type { OperationActor } from '../../security/auth/operation-actor';
+
+/** Where a new user is placed (API_DESIGN §4 POST /users). Written by TX1 only (R-11a). */
+export interface Placement {
+  departmentId: string | null;
+  roles: RoleCode[];
+  /** The HTTP actor whose authority is checked inside TX1 (canProvision); absent for the CLI. */
+  actor?: AuthorizationSubject;
+}
+
+/** A policy run on the locked target inside the transaction; a refusal is audited DENIED. */
+export type TargetPolicy = (target: TargetSnapshot) => Decision;
 
 export interface ProvisionResult {
   user: User;
   /** True when the Keycloak step did not complete; retry() finishes it. */
   pending: boolean;
   idpError?: string;
+}
+
+export interface DeactivationResult extends LifecycleResult {
+  /** Memberships ended and grants revoked by D-15 (M0b §9.1). */
+  membershipsEnded: number;
+  rolesRevoked: number;
 }
 
 export interface LifecycleResult {
@@ -75,18 +102,55 @@ export class UserProvisioningService {
     @Inject(IDENTITY_PROVIDER) private readonly idp: IdentityProviderPort,
   ) {}
 
-  async provision(input: ProvisionInput, by: OperationActor): Promise<ProvisionResult> {
+  /**
+   * TX1 writes the PENDING user and, with a placement, its membership, grants and history
+   * (M0b §8.3: MEMBERSHIP_CREATED and ROLE_GRANTED, cause PROVISIONING). TX1 is one of the
+   * two narrow writers of memberships and grants for a PENDING user (R-11a); it never calls
+   * canGrantRole / canAddExistingMember, whose PENDING refusal has no bypass.
+   */
+  async provision(input: ProvisionInput, by: OperationActor, placement?: Placement): Promise<ProvisionResult> {
     const data = this.validate(input);
     const createdById = by.type === 'USER' ? by.userId : null;
+    const departmentId = placement?.departmentId ?? null;
+    const roles = [...new Set(placement?.roles ?? [])];
+    const denial = { action: 'user.provision' as const, actor: by, resourceType: 'USER', departmentId, metadata: { username: data.username, departmentId, roles } };
 
-    // TX1
     let user: User;
     try {
-      user = await this.prisma.client.$transaction(async (tx) => {
+      user = await withDenialAudit(this.audit, () => this.prisma.client.$transaction(async (tx) => {
+        let deptActive = true;
+        if (departmentId !== null) {
+          const d = await tx.$queryRaw<Array<{ status: string }>>`SELECT status::text AS status FROM departments WHERE id = ${departmentId}::uuid FOR SHARE`;
+          if (!d.length) refuse(new NotVisibleError('DEPARTMENT_NOT_FOUND'), denial);
+          deptActive = d[0].status === 'ACTIVE';
+        }
+        if (placement?.actor) requireAllowed(canProvision(placement.actor, departmentId, roles, deptActive), denial);
+        else if (departmentId !== null && !deptActive) refuse(new ConflictError('DEPARTMENT_INACTIVE', 'The department is inactive.'), denial);
+        if (departmentId === null && roles.some((r) => ROLES[r] !== 'PLATFORM')) {
+          throw new ValidationError([{ field: 'departmentId', code: 'REQUIRED', message: 'department roles need a department' }]);
+        }
+
         const u = await tx.user.create({ data: { ...data, createdById } });
-        await this.audit.record(tx, { action: 'user.provision', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: u.id, metadata: { stage: 'REQUESTED', username: u.username } });
+        const rid = RequestContext.current()?.requestId ?? null;
+        const who = historyActor(by);
+        let membershipId: string | null = null;
+        if (departmentId !== null) {
+          membershipId = (await tx.departmentMembership.create({ data: { userId: u.id, departmentId, addedById: createdById } })).id;
+          await tx.departmentMembershipHistory.create({ data: { membershipId, eventType: 'MEMBERSHIP_CREATED', cause: 'PROVISIONING', ...who, requestId: rid } });
+        }
+        for (const role of roles) {
+          const dept = ROLES[role] === 'PLATFORM' ? null : departmentId;
+          const g = await tx.userRoleAssignment.create({ data: { userId: u.id, roleCode: role, roleScope: ROLES[role], departmentId: dept, grantedById: createdById } });
+          if (dept !== null && membershipId) {
+            await tx.departmentMembershipHistory.create({ data: { membershipId, eventType: 'ROLE_GRANTED', roleAssignmentId: g.id, roleCode: role, cause: 'PROVISIONING', ...who, requestId: rid } });
+          }
+        }
+        await this.audit.record(tx, {
+          action: 'user.provision', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: u.id, departmentId,
+          metadata: { stage: 'REQUESTED', username: u.username, departmentId, roles },
+        });
         return u;
-      }, { timeout: 5000 });
+      }, { timeout: 10_000 }));
     } catch (err) {
       throw await this.uniqueConflict(err, data);
     }
@@ -94,54 +158,189 @@ export class UserProvisioningService {
     return this.complete(user, by, 'user.provision');
   }
 
+  /**
+   * One-time Super Admin bootstrap (D-7, D-7a/b/c; M0b §16), CLI only. Under the Super Admin
+   * lock: refuses if any ACTIVE or PENDING Super Admin exists (audited DENIED
+   * SUPER_ADMIN_EXISTS); creates a NEW platform-only PENDING user with a SUPER_ADMIN grant
+   * (granted_by NULL); then the Keycloak saga. A Keycloak failure leaves the user PENDING and
+   * `retry` finishes it; the grant is already in place, and is the second narrow PENDING writer.
+   */
+  async bootstrapSuperAdmin(input: ProvisionInput, by: OperationActor & { type: 'SYSTEM' }): Promise<ProvisionResult> {
+    const data = this.validate(input);
+    const denial = { action: 'system.bootstrap_super_admin' as const, actor: by, resourceType: 'USER', metadata: { username: data.username, stage: 'REQUESTED' } };
+    let user: User;
+    try {
+      user = await withDenialAudit(this.audit, () => this.prisma.client.$transaction(async (tx) => {
+        await takeSuperAdminLock(tx); // first statement (M0b §9.4)
+        const existing = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+          SELECT u.id, u.status::text AS status FROM user_role_assignments a JOIN users u ON u.id = a.user_id
+          WHERE a.role_code = 'SUPER_ADMIN' AND a.revoked_at IS NULL AND u.status IN ('ACTIVE', 'PENDING_PROVISIONING')
+          ORDER BY u.status DESC LIMIT 1`;
+        if (existing.length) {
+          const pending = existing[0].status === 'PENDING_PROVISIONING';
+          refuse(new ConflictError('SUPER_ADMIN_EXISTS', pending
+            ? `A Super Admin is waiting for provisioning; finish it with: npm run users -- retry --user-id ${existing[0].id}`
+            : 'A Super Admin already exists; the bootstrap runs only once.'), denial);
+        }
+        const u = await tx.user.create({ data: { ...data, createdById: null } });
+        const g = await tx.userRoleAssignment.create({ data: { userId: u.id, roleCode: 'SUPER_ADMIN', roleScope: 'PLATFORM', departmentId: null, grantedById: null } });
+        await this.audit.record(tx, { action: 'user.provision', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: u.id, metadata: { stage: 'REQUESTED', username: u.username, roles: ['SUPER_ADMIN'] } });
+        await this.audit.record(tx, { action: 'role.assign', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: u.id, metadata: { role: 'SUPER_ADMIN', departmentId: null, assignmentId: g.id, rolesBefore: [], rolesAfter: ['SUPER_ADMIN'] } });
+        await this.audit.record(tx, { action: 'system.bootstrap_super_admin', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: u.id, metadata: { username: u.username, stage: 'REQUESTED' } });
+        return u;
+      }, { timeout: 10_000 }));
+    } catch (err) {
+      throw await this.uniqueConflict(err, data);
+    }
+    const r = await this.complete(user, by, 'user.provision');
+    await this.audit.recordOutsideTransaction({
+      action: 'system.bootstrap_super_admin', outcome: r.pending ? 'FAILURE' : 'SUCCESS', ...(r.pending ? { reasonCode: 'IDP_PROVISIONING_FAILED' } : {}),
+      actor: by, resourceType: 'USER', resourceId: user.id, metadata: { username: user.username, stage: r.pending ? 'IDP' : 'COMPLETED', ...(r.idpError ? { idpError: r.idpError } : {}) },
+    });
+    return r;
+  }
+
   /** Finishes a PENDING_PROVISIONING user: finds the Keycloak user by abhilekh_user_id, or creates it. */
-  async retry(userId: string, by: OperationActor): Promise<ProvisionResult> {
+  async retry(userId: string, by: OperationActor, policy?: TargetPolicy): Promise<ProvisionResult> {
+    if (policy) await this.checkPolicy(userId, policy, { action: 'user.provision_retry', actor: by, resourceType: 'USER', resourceId: userId });
     const user = await this.prisma.client.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotVisibleError();
     if (user.status !== 'PENDING_PROVISIONING') throw new ConflictError('NOT_PENDING_PROVISIONING', 'This user is not waiting for provisioning.');
     return this.complete(user, by, 'user.provision_retry');
   }
 
-  async deactivate(userId: string, reason: string, by: OperationActor): Promise<LifecycleResult> {
-    this.assertNotSelf(userId, by);
+  /** Runs `policy` on the target read under a row lock; a refusal is audited DENIED. */
+  async checkPolicy(userId: string, policy: TargetPolicy, denial: Omit<Parameters<typeof refuse>[1], never>): Promise<TargetSnapshot> {
+    return withDenialAudit(this.audit, () => this.prisma.client.$transaction(async (tx) => {
+      await this.lock(tx, userId);
+      const t = await loadTargetSnapshot(tx, userId);
+      requireAllowed(policy(t), denial);
+      return t;
+    }, { timeout: 5000 }));
+  }
+
+  /**
+   * D-15 deactivation (AUTHORIZATION_DESIGN §3; M0b §9.1, §9.4). One READ COMMITTED transaction:
+   *   1. Super Admin advisory lock (FIRST statement), 2. users row FOR UPDATE,
+   *   3. last-SA check under the lock → 409 LAST_SUPER_ADMIN, audited DENIED,
+   *   4. every ACTIVE membership ended (USER_DEACTIVATED, end_reason = reason) with its
+   *      department roles revoked, 5. every remaining (platform) grant revoked,
+   *   6. status DEACTIVATED, primary department cleared, sessions ended,
+   *   7. history and audit rows. G-2 re-checks all of it at commit.
+   * Then the Keycloak saga (disable + logout), outside the transaction.
+   * Authorization (SA only, D-8; not oneself) is the caller's job; the CLI runs as SYSTEM.
+   */
+  async deactivate(userId: string, reason: string, by: OperationActor, policy?: TargetPolicy): Promise<DeactivationResult> {
+    if (!policy) this.assertNotSelf(userId, by); // with a policy, rule 1 is part of it and audited
     const statusReason = this.reason(reason);
-    const user = await this.prisma.client.$transaction(async (tx) => {
+    const denial = { action: 'user.deactivate' as const, actor: by, resourceType: 'USER', resourceId: userId, metadata: { reason: statusReason } };
+    const r = await withDenialAudit(this.audit, () => this.prisma.client.$transaction(async (tx) => {
+      await takeSuperAdminLock(tx); // must be the first statement (M0b §9.4)
       const current = await this.lock(tx, userId);
-      if (current.status === 'DEACTIVATED') throw new ConflictError('ALREADY_DEACTIVATED', 'This user is already deactivated.');
-      if (current.status !== 'ACTIVE') throw new ConflictError('NOT_ACTIVE', 'Only an active user can be deactivated.');
+      if (policy) requireAllowed(policy(await loadTargetSnapshot(tx, userId)), denial);
+      if (current.status === 'DEACTIVATED') refuse(new ConflictError('ALREADY_DEACTIVATED', 'This user is already deactivated.'), denial);
+      if (current.status !== 'ACTIVE') refuse(new ConflictError('NOT_ACTIVE', 'Only an active user can be deactivated.'), denial);
+      if (await wouldRemoveLastSuperAdmin(tx, userId)) refuse(new ConflictError('LAST_SUPER_ADMIN', 'The last active Super Admin cannot be deactivated.'), denial);
+
+      const actorRef = by.type === 'USER' ? { userId: by.userId } : null;
+      const memberships = await tx.departmentMembership.findMany({ where: { userId, status: 'ACTIVE' }, select: { id: true, departmentId: true } });
+      let rolesRevoked = 0;
+      for (const m of memberships) {
+        const e = await endMembershipInTx(tx, this.audit, { membershipId: m.id, userId, departmentId: m.departmentId, reason: statusReason, cause: 'USER_DEACTIVATED', by });
+        rolesRevoked += e.rolesRevoked;
+      }
+      const platform = await tx.userRoleAssignment.findMany({ where: { userId, revokedAt: null }, select: { id: true, roleCode: true, departmentId: true } });
+      for (const g of platform) {
+        await tx.userRoleAssignment.update({ where: { id: g.id }, data: { revokedAt: new Date(), revokedById: actorRef?.userId ?? null, revokeReason: statusReason, revokeCause: 'USER_DEACTIVATED' } });
+        await this.audit.record(tx, { action: 'role.revoke', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: userId, departmentId: g.departmentId, metadata: { role: g.roleCode, departmentId: g.departmentId, assignmentId: g.id, reason: statusReason, cause: 'USER_DEACTIVATED' } });
+        rolesRevoked += 1;
+      }
       const u = await tx.user.update({
         where: { id: userId },
-        data: { status: 'DEACTIVATED', statusReason, statusChangedAt: new Date(), statusChangedById: by.type === 'USER' ? by.userId : null, rowVersion: { increment: 1 } },
+        data: { status: 'DEACTIVATED', statusReason, statusChangedAt: new Date(), statusChangedById: actorRef?.userId ?? null, primaryDepartmentId: null, rowVersion: { increment: 1 } },
       });
       const { count } = await tx.authSession.updateMany({ where: { userId, endedAt: null }, data: { endedAt: new Date(), endReason: 'USER_DEACTIVATED' } });
-      await this.audit.record(tx, { action: 'user.deactivate', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: userId, metadata: { reason: statusReason, sessionsEnded: count } });
-      return u;
-    }, { timeout: 5000 });
+      await this.audit.record(tx, {
+        action: 'user.deactivate', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: userId,
+        metadata: { reason: statusReason, sessionsEnded: count, membershipsEnded: memberships.length, rolesRevoked },
+      });
+      return { user: u, membershipsEnded: memberships.length, rolesRevoked };
+    }, { timeout: 15_000 }));
 
-    const idpSyncPending = !(await this.syncIdp(user, 'deactivate', by, async (sub) => {
+    const idpSyncPending = !(await this.syncIdp(r.user, 'deactivate', by, async (sub) => {
       await this.idp.setEnabled(sub, false);
       await this.idp.logoutUser(sub);
     }));
-    return { user, idpSyncPending };
+    return { ...r, idpSyncPending };
   }
 
-  async activate(userId: string, reason: string, by: OperationActor): Promise<LifecycleResult> {
-    this.assertNotSelf(userId, by);
+  /** D-8a: status only; nothing is restored (D-15). */
+  async activate(userId: string, reason: string, by: OperationActor, policy?: TargetPolicy): Promise<LifecycleResult> {
+    if (!policy) this.assertNotSelf(userId, by);
     const statusReason = this.reason(reason);
-    const user = await this.prisma.client.$transaction(async (tx) => {
+    const denial = { action: 'user.activate' as const, actor: by, resourceType: 'USER', resourceId: userId, metadata: { reason: statusReason } };
+    const user = await withDenialAudit(this.audit, () => this.prisma.client.$transaction(async (tx) => {
       const current = await this.lock(tx, userId);
-      if (current.status === 'ACTIVE') throw new ConflictError('ALREADY_ACTIVE', 'This user is already active.');
-      if (current.status !== 'DEACTIVATED') throw new ConflictError('NOT_DEACTIVATED', 'Only a deactivated user can be activated.');
+      if (policy) requireAllowed(policy(await loadTargetSnapshot(tx, userId)), denial);
+      if (current.status === 'ACTIVE') refuse(new ConflictError('ALREADY_ACTIVE', 'This user is already active.'), denial);
+      if (current.status !== 'DEACTIVATED') refuse(new ConflictError('NOT_DEACTIVATED', 'Only a deactivated user can be activated.'), denial);
       const u = await tx.user.update({
         where: { id: userId },
         data: { status: 'ACTIVE', statusReason, statusChangedAt: new Date(), statusChangedById: by.type === 'USER' ? by.userId : null, rowVersion: { increment: 1 } },
       });
       await this.audit.record(tx, { action: 'user.activate', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: userId, metadata: { reason: statusReason } });
       return u;
-    }, { timeout: 5000 });
+    }, { timeout: 5000 }));
 
     const idpSyncPending = !(await this.syncIdp(user, 'activate', by, (sub) => this.idp.setEnabled(sub, true)));
     return { user, idpSyncPending };
+  }
+
+  // ── identity-provider operations on an existing account (Phase 6, API_DESIGN §4) ──
+
+  /** Email change saga, after the database commit: push the new email (3 attempts). */
+  async pushEmail(user: User, by: OperationActor): Promise<boolean> {
+    return this.syncIdp(user, 'email', by, (sub) => this.idp.updateEmail(sub, user.email));
+  }
+
+  /**
+   * Identity re-sync (BL-P5-01): re-applies the enabled state and email. Idempotent.
+   * Audited user.idp_sync SUCCESS, or FAILURE with the provider's error code.
+   */
+  async resyncIdentity(user: User, by: OperationActor): Promise<{ synced: boolean; idpError?: string }> {
+    if (!user.keycloakSubject) throw new ConflictError('NOT_ACTIVE', 'This user has no identity-provider account yet; use provisioning retry.');
+    const enabled = user.status === 'ACTIVE';
+    try {
+      await this.idp.setEnabled(user.keycloakSubject, enabled);
+      await this.idp.updateEmail(user.keycloakSubject, user.email);
+      if (!enabled) await this.idp.logoutUser(user.keycloakSubject);
+    } catch (err) {
+      const idpError = err instanceof IdentityProviderError ? err.code : 'UNAVAILABLE';
+      await this.audit.recordOutsideTransaction({ action: 'user.idp_sync', outcome: 'FAILURE', reasonCode: 'IDP_SYNC_FAILED', actor: by, resourceType: 'USER', resourceId: user.id, metadata: { enabled, idpError } });
+      if (idpError === 'CONFLICT') throw new ConflictError('EMAIL_TAKEN', 'Another identity-provider account already has this email.');
+      throw new DependencyUnavailableError('IDP_UNAVAILABLE', 'The identity provider could not be updated. Try again later.');
+    }
+    await this.audit.recordOutsideTransaction({ action: 'user.idp_sync', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: user.id, metadata: { enabled, emailSynced: true } });
+    return { synced: true };
+  }
+
+  /**
+   * Credential reset (D-12, Q-16): Keycloak emails the person an UPDATE_PASSWORD link.
+   * ABHILEKH never sets or sees a password. Without SMTP: 503 CREDENTIAL_EMAIL_UNAVAILABLE,
+   * audited FAILURE (BL-P5-12). CONFIGURE_TOTP waits for SEC-MFA (D-9).
+   */
+  async sendCredentialReset(user: User, by: OperationActor): Promise<void> {
+    if (user.status !== 'ACTIVE' || !user.keycloakSubject) throw new ConflictError('USER_NOT_ACTIVE', 'Only an active, provisioned user can reset credentials.');
+    const actions = ['UPDATE_PASSWORD'];
+    try {
+      await this.idp.sendRequiredActionsEmail(user.keycloakSubject, actions);
+    } catch (err) {
+      const idpError = err instanceof IdentityProviderError ? err.code : 'UNAVAILABLE';
+      await this.audit.recordOutsideTransaction({ action: 'user.credential_reset', outcome: 'FAILURE', reasonCode: idpError === 'EMAIL_UNAVAILABLE' ? 'CREDENTIAL_EMAIL_UNAVAILABLE' : 'IDP_UNAVAILABLE', actor: by, resourceType: 'USER', resourceId: user.id, metadata: { actions, idpError } });
+      if (idpError === 'EMAIL_UNAVAILABLE') throw new DependencyUnavailableError('CREDENTIAL_EMAIL_UNAVAILABLE', 'The identity provider cannot send email (SMTP is not configured).');
+      throw new DependencyUnavailableError('IDP_UNAVAILABLE', 'The identity provider is unavailable. Try again later.');
+    }
+    await this.audit.recordOutsideTransaction({ action: 'user.credential_reset', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: user.id, metadata: { actions } });
   }
 
   // ── internals ─────────────────────────────────────────────────────────────
@@ -153,6 +352,16 @@ export class UserProvisioningService {
     try {
       const existing = await this.idp.findByAppUserId(user.id);
       if (existing) {
+        // D-12b: link only when BOTH username and email match; otherwise stay PENDING and audit.
+        const mismatch = [
+          ...(existing.username !== user.username ? ['username'] : []),
+          ...(existing.email?.toLowerCase() !== user.email.toLowerCase() ? ['email'] : []),
+        ];
+        if (mismatch.length) {
+          this.logger.warn({ userId: user.id, mismatch }, 'provisioning: Keycloak account found by abhilekh_user_id does not match; not linked (D-12b)');
+          await this.audit.recordOutsideTransaction({ action, outcome: 'FAILURE', reasonCode: 'IDP_IDENTITY_MISMATCH', actor: by, resourceType: 'USER', resourceId: user.id, metadata: { stage: 'IDP', mismatch } });
+          return { user, pending: true, idpError: 'IDENTITY_MISMATCH' };
+        }
         subject = existing.id;
         linkedExisting = true;
       } else {
@@ -206,7 +415,7 @@ export class UserProvisioningService {
     return false;
   }
 
-  private async lock(tx: Prisma.TransactionClient, userId: string): Promise<{ status: string }> {
+  async lock(tx: Prisma.TransactionClient, userId: string): Promise<{ status: string }> {
     const rows = await tx.$queryRaw<Array<{ status: string }>>`SELECT status::text AS status FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
     if (!rows.length) throw new NotVisibleError();
     return rows[0];

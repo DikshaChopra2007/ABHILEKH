@@ -34,9 +34,9 @@ Each event is one row in `audit_events` (DATABASE_DESIGN §4.17):
 | Area | Action codes | Outcomes recorded |
 |---|---|---|
 | Authentication (Q-11) | `auth.login` (first sight of a new session), `auth.logout`, `auth.token_rejected`, `auth.access_denied` (unprovisioned, inactive user or ended session) | S / D |
-| Users | `user.provision`, `user.provision_retry`, `user.update`, `user.activate`, `user.deactivate`, `user.credential_reset`, `user.idp_sync_failed`, **`user.idp_sync`** (identity re-sync, BL-P5-01, Phase 6) | S / F / D |
+| Users | `user.provision`, `user.provision_retry`, `user.update`, `user.activate`, `user.deactivate`, `user.credential_reset`, `user.idp_sync_failed`, **`user.idp_sync`** (identity re-sync, BL-P5-01, Phase 6), **`user.read` (DENIED only**: a refused user-directory read; approved 2026-12-07, M1–M4 audit) | S / F / D |
 | Roles (RBAC-008) | `role.assign`, `role.revoke` | S / D |
-| Departments | `department.create`, `department.update`, `department.deactivate`, `department.reactivate`, `department.membership_add`, `department.membership_end` | S / D |
+| Departments | `department.create`, `department.update`, `department.deactivate`, `department.reactivate`, `department.membership_add`, `department.membership_end`, **`department.read` (DENIED only**: a refused department or member-list read; approved 2026-12-07, M1–M4 audit) | S / D |
 | Reference data | `category.create`, `category.update` | S / D |
 | Cases | `case.create`, `case.read` (**DENIED only**), `case.update`, `case.status_change`, `case.archive`, `case.reopen` | S / F / D |
 | Case assignments (CASE-011) | `case.member_add`, `case.member_role_change`, `case.member_remove`, `case.lead_assign` | S / D |

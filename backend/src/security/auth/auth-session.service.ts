@@ -1,6 +1,6 @@
 // GET /me and POST /auth/logout (API_DESIGN §3; AUTH-005, AUTHORIZATION_DESIGN §3).
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { DomainError } from '../../platform/common/errors/domain-error';
+import { UnprocessableError } from '../../platform/common/errors/domain-error';
 import { PrismaService } from '../../platform/database/prisma.service';
 import { IDENTITY_PROVIDER, IdentityProviderError, type IdentityProviderPort } from '../../platform/identity-provider/identity-provider.port';
 import { AuditService } from '../audit/audit.service';
@@ -20,8 +20,8 @@ export interface MeView {
   capabilities: string[];
 }
 
-class NotAMemberError extends DomainError {
-  constructor() { super('NOT_A_MEMBER', 422, 'Unprocessable', 'The primary department must be one of your active memberships.'); }
+class NotAMemberError extends UnprocessableError {
+  constructor() { super('NOT_A_MEMBER', 'The primary department must be one of your active memberships.'); }
 }
 
 @Injectable()
@@ -71,7 +71,8 @@ export class AuthSessionService {
   async setOwnPrimaryDepartment(actor: Actor, primaryDepartmentId: string | null): Promise<MeView> {
     if (primaryDepartmentId !== null && !actor.memberships.has(primaryDepartmentId)) throw new NotAMemberError();
     await this.prisma.client.$transaction(async (tx) => {
-      const before = await tx.user.findUniqueOrThrow({ where: { id: actor.userId }, select: { primaryDepartmentId: true } });
+      // Lock the caller's row so the audited before/after values are exact under concurrency.
+      const [before] = await tx.$queryRaw<Array<{ primaryDepartmentId: string | null }>>`SELECT primary_department_id AS "primaryDepartmentId" FROM users WHERE id = ${actor.userId}::uuid FOR UPDATE`;
       if (before.primaryDepartmentId === primaryDepartmentId) return;
       if (primaryDepartmentId !== null) {
         // Lock the membership row so a concurrent end waits (G-1 would also refuse at commit).

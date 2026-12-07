@@ -49,6 +49,13 @@ export class ConflictError extends DomainError {
   }
 }
 
+/** 422: a semantically invalid reference (not a member, ineligible user, inactive category). */
+export class UnprocessableError extends DomainError {
+  constructor(code: string, detail: string) {
+    super(code, 422, 'Unprocessable', detail);
+  }
+}
+
 export class PreconditionFailedError extends DomainError {
   constructor(detail = 'The resource was changed by someone else. Reload and try again.') {
     super('PRECONDITION_FAILED', 412, 'Precondition failed', detail);

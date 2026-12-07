@@ -4,8 +4,8 @@
 // then the target's state (409 / 422). The PENDING refusal (rule 15, R-11a;
 // rule 14 / R-13 for end and revoke) has NO bypass parameter: provisioning TX1
 // and bootstrap write their rows without calling these functions.
-import { ALLOW, conflict, forbidden, unprocessable, type Decision } from './decision';
-import { hasInDepartment, hasPlatform } from './permission-matrix';
+import { ALLOW, conflict, forbidden, notVisible, unprocessable, type Decision } from './decision';
+import { hasEverywhere, hasInDepartment, hasPlatform } from './permission-matrix';
 import { ADMINISTRATIVE_ROLES, isOperationalRole, ROLES, type RoleCode } from './roles';
 import type { AuthorizationSubject } from './subject';
 
@@ -105,12 +105,16 @@ export function canManageAccount(actor: AuthorizationSubject, target: TargetSnap
   return ALLOW;
 }
 
-/** Deactivation / activation: SA only (D-8, D-8a); never oneself (rule 1). PENDING → 409 (D-21 deferred). */
+/**
+ * Deactivation / activation: SA only (D-8, D-8a); never oneself (rule 1). A PENDING
+ * target → 409 NOT_ACTIVE for deactivation (D-21 deferred) and NOT_DEACTIVATED for
+ * activation, the codes the Phase 5 service returns (BL-P5-11).
+ */
 export function canChangeAccountStatus(actor: AuthorizationSubject, target: TargetSnapshot, to: 'ACTIVE' | 'DEACTIVATED'): Decision {
   const self = notSelf(actor, target);
   if (self.kind !== 'ALLOW') return self;
   if (!hasPlatform(actor, to === 'DEACTIVATED' ? 'user:deactivate' : 'user:activate')) return forbidden('PERMISSION_DENIED');
-  if (target.status === 'PENDING_PROVISIONING') return conflict('NOT_ACTIVE');
+  if (target.status === 'PENDING_PROVISIONING') return conflict(to === 'DEACTIVATED' ? 'NOT_ACTIVE' : 'NOT_DEACTIVATED');
   return ALLOW;
 }
 
@@ -136,3 +140,16 @@ export function canProvision(
   if (!departmentActive) return conflict('DEPARTMENT_INACTIVE');
   return ALLOW;
 }
+
+/**
+ * Visibility of a user (§6.1 user:read; P-13): SA everyone; a DA users with an ACTIVE
+ * membership in a department they administer. Anyone else, or a user outside those
+ * departments (a DEACTIVATED user has none, D-15): 404, the user is neither confirmed nor denied.
+ */
+export function canSeeUser(actor: AuthorizationSubject, target: TargetSnapshot): Decision {
+  if (hasEverywhere(actor, 'user:read')) return ALLOW;
+  return target.activeMembershipDepartmentIds.some((d) => hasInDepartment(actor, 'user:read', d)) ? ALLOW : notVisible('USER_NOT_FOUND');
+}
+
+/** The first refusal among decisions, or ALLOW (authorization first, then state). */
+export const firstRefusal = (...ds: Decision[]): Decision => ds.find((d) => d.kind !== 'ALLOW') ?? ALLOW;

@@ -48,6 +48,8 @@ test('B-AUTH-U04 audit metadata is allow-listed per action, truncated, and primi
   const long = sanitizeMetadata('user.deactivate', { reason: 'r'.repeat(900) }) as { reason: string };
   assert.equal(long.reason.length, 500);
   assert.equal(sanitizeMetadata('auth.login', { anything: 1 }), undefined);
+  // Phase 6 audit fix: null before/after values are recorded; undefined and objects are not.
+  assert.deepEqual(sanitizeMetadata('user.update', { primaryDepartmentBefore: null, primaryDepartmentAfter: 'd', fields: undefined, self: { x: 1 } }), { primaryDepartmentBefore: null, primaryDepartmentAfter: 'd' });
 });
 
 test('B-AUTH-U05 OIDC configuration: defaults, admin base derived from the issuer, production rules', () => {

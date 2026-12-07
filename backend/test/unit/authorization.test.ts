@@ -12,7 +12,7 @@ import {
   eligibleViaDepartmentForAssignment, type CaseRole,
 } from '../../src/security/authorization/case-role-matrix';
 import {
-  capabilitiesOf, cell, couldHold, hasInDepartment, hasPlatform, PERMISSION_MATRIX, type Cell,
+  cell, couldHold, hasInDepartment, hasPlatform, PERMISSION_MATRIX, type Cell,
 } from '../../src/security/authorization/permission-matrix';
 import { ALL_PERMISSIONS, CASE_PERMISSIONS, DOCUMENT_PERMISSIONS, PERMISSIONS, type Permission } from '../../src/security/authorization/permissions';
 import { OPERATIONAL_ROLES, ROLE_CODES, ROLES, type RoleCode } from '../../src/security/authorization/roles';
@@ -137,9 +137,9 @@ test('T-AUTHZ-U08 P-13 hasInDepartment: only the named department; never through
 
 test('T-AUTHZ-U09 coarse check: NOROLE holds only self-service; it never grants a resource action', () => {
   for (const p of ALL_PERMISSIONS) assert.equal(couldHold(NOROLE, p), PERMISSIONS[p] === 'SELF', p);
-  assert.deepEqual(capabilitiesOf(NOROLE), ALL_PERMISSIONS.filter((p) => PERMISSIONS[p] === 'SELF').sort());
-  assert.ok(!capabilitiesOf(SA).includes('audit:read'));
-  assert.ok(capabilitiesOf(AUD).includes('audit:read'));
+  assert.deepEqual(capabilitiesFor(NOROLE), ALL_PERMISSIONS.filter((p) => PERMISSIONS[p] === 'SELF').sort());
+  assert.ok(!capabilitiesFor(SA).includes('audit:read'));
+  assert.ok(capabilitiesFor(AUD).includes('audit:read'));
 });
 
 test('T-AUTHZ-U10 §7.1 case-role matrix: every cell', () => {
@@ -286,7 +286,7 @@ test('T-AUTHZ-U16 P-14 account-wide actions and SA-only status changes (D-8, D-8
     assert.equal(k(canChangeAccountStatus(DA1, target(), to)), 'PERMISSION_DENIED', `DA ${to}`);
     assert.equal(k(canChangeAccountStatus(SA, target(), to)), 'ALLOW');
     assert.equal(k(canChangeAccountStatus(SA, target({ userId: 'actor' }), to)), 'SELF_MODIFICATION_FORBIDDEN');
-    assert.equal(k(canChangeAccountStatus(SA, target({ status: 'PENDING_PROVISIONING' }), to)), 'NOT_ACTIVE', 'D-21 deferred');
+    assert.equal(k(canChangeAccountStatus(SA, target({ status: 'PENDING_PROVISIONING' }), to)), to === 'DEACTIVATED' ? 'NOT_ACTIVE' : 'NOT_DEACTIVATED', 'D-21 deferred; Phase 5 codes (BL-P5-11)');
   }
 });
 

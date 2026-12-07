@@ -77,7 +77,9 @@ const SUITES = {
   'backend-typecheck': { cwd: 'backend', args: ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json', '--noEmit'], needs: null },
   'backend-unit': { cwd: 'backend', pre: ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], args: ['--enable-source-maps', '--test', '--test-concurrency=1', 'build/test/unit/*.test.js'], needs: null },
   // E2E files that need only the test PostgreSQL (fake OIDC issuer, S3 and clamd stubs): runnable under "up db".
-  'backend-e2e-db': { cwd: 'backend', pre: ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], args: ['--enable-source-maps', '--test', '--test-concurrency=1', 'build/test/e2e/auth-tokens.e2e.test.js', 'build/test/e2e/dependencies.e2e.test.js', 'build/test/e2e/readiness-resilience.e2e.test.js'], needs: 'db' },
+  'backend-e2e-db': { cwd: 'backend', pre: ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], args: ['--enable-source-maps', '--test', '--test-concurrency=1', 'build/test/e2e/auth-tokens.e2e.test.js', 'build/test/e2e/dependencies.e2e.test.js', 'build/test/e2e/readiness-resilience.e2e.test.js', 'build/test/e2e/phase6-*.e2e.test.js'], needs: 'db' },
+  // Phase 6+ authorization e2e files only (test PostgreSQL + fake issuer): the quick loop while developing.
+  'backend-e2e-phase6': { cwd: 'backend', pre: ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], args: ['--enable-source-maps', '--test', '--test-concurrency=1', 'build/test/e2e/phase6-*.e2e.test.js'], needs: 'db' },
   'backend-e2e': { cwd: 'backend', pre: ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], args: ['--enable-source-maps', '--test', '--test-concurrency=1', 'build/test/e2e/*.test.js'], needs: 'full' },
 };
 

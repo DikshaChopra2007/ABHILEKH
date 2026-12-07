@@ -11,7 +11,7 @@ import { APP_CONFIG } from '../config/config.module';
 import type { AppConfig } from '../config/app-config';
 import { IdentityProviderError, type IdentityProviderPort, type IdpUser, type NewIdpUser } from './identity-provider.port';
 
-interface KcUser { id: string; username: string; enabled: boolean; attributes?: Record<string, string[]> }
+interface KcUser { id: string; username: string; email?: string; enabled: boolean; attributes?: Record<string, string[]> }
 
 @Injectable()
 export class KeycloakAdminClient implements IdentityProviderPort {
@@ -46,7 +46,7 @@ export class KeycloakAdminClient implements IdentityProviderPort {
     const users = ((await res.json()) as KcUser[]).filter((x) => x.attributes?.abhilekh_user_id?.[0] === appUserId);
     if (users.length > 1) throw new IdentityProviderError('CONFLICT');
     const [x] = users;
-    return x ? { id: x.id, username: x.username, enabled: x.enabled, appUserId } : null;
+    return x ? { id: x.id, username: x.username, email: x.email?.toLowerCase(), enabled: x.enabled, appUserId } : null;
   }
 
   async setEnabled(idpUserId: string, enabled: boolean): Promise<void> {
@@ -64,6 +64,25 @@ export class KeycloakAdminClient implements IdentityProviderPort {
   async endSession(sessionId: string): Promise<void> {
     const res = await this.call('DELETE', `/sessions/${encodeURIComponent(sessionId)}`);
     if (res.status === 404) return; // already gone
+    this.expect(res, 204);
+  }
+
+  async updateEmail(idpUserId: string, email: string): Promise<void> {
+    const res = await this.call('PUT', `/users/${encodeURIComponent(idpUserId)}`, { email, emailVerified: false });
+    if (res.status === 404) throw new IdentityProviderError('NOT_FOUND', 404);
+    if (res.status === 409) throw new IdentityProviderError('CONFLICT', 409);
+    this.expect(res, 204);
+  }
+
+  async sendRequiredActionsEmail(idpUserId: string, actions: string[]): Promise<void> {
+    const res = await this.call('PUT', `/users/${encodeURIComponent(idpUserId)}/execute-actions-email`, actions);
+    if (res.status === 404) throw new IdentityProviderError('NOT_FOUND', 404);
+    // Keycloak answers 500 "Failed to send execute actions email" when no SMTP server is
+    // configured for the realm. The body is read for that one message and never logged.
+    if (res.status === 500) {
+      const body = await res.text().catch(() => '');
+      if (/failed to send/i.test(body)) throw new IdentityProviderError('EMAIL_UNAVAILABLE', 500);
+    }
     this.expect(res, 204);
   }
 

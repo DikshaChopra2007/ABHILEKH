@@ -11,6 +11,13 @@
 //   npm run users -- retry      --user-id <uuid>
 //   npm run users -- deactivate --user-id <uuid> --reason "<text>"
 //   npm run users -- activate   --user-id <uuid> --reason "<text>"
+//   npm run users -- bootstrap-super-admin --username <u> --email <e> --full-name "<name>"
+//
+// bootstrap-super-admin (Phase 6, D-7, D-7a/b/c; M0b §16) is the ONLY way to create the
+// first Super Admin; there is no HTTP route for it. It runs once: if any ACTIVE or PENDING
+// Super Admin exists it is refused (audited DENIED SUPER_ADMIN_EXISTS, exit code 2). It
+// always creates a NEW platform-only user (D-7a). If the Keycloak step fails the user stays
+// PENDING_PROVISIONING with its grant (exit code 1); `retry --user-id` finishes it (M0b §16).
 //
 // Credentials (Q-16, open): new Keycloak users must set a password at first
 // sign-in (UPDATE_PASSWORD). How they first receive access (execute-actions
@@ -72,6 +79,17 @@ async function main(): Promise<number> {
         out = { id: r.user.id, username: r.user.username, status: r.user.status, pending: r.pending, idpError: r.idpError };
         break;
       }
+      case 'bootstrap-super-admin': {
+        try {
+          const r = await users.bootstrapSuperAdmin({ username: need('username'), email: need('email'), fullName: need('full-name') }, { type: 'SYSTEM', username: 'cli' });
+          console.log(JSON.stringify({ id: r.user.id, username: r.user.username, status: r.user.status, pending: r.pending, idpError: r.idpError }));
+          if (r.pending) console.error(`Keycloak step pending; finish with: npm run users -- retry --user-id ${r.user.id}`);
+          return r.pending ? 1 : 0;
+        } catch (e) {
+          if (e instanceof DomainError && e.code === 'SUPER_ADMIN_EXISTS') { console.error(`${e.code}: ${e.message}`); return 2; }
+          throw e;
+        }
+      }
       case 'deactivate':
       case 'activate': {
         const r = await users[command](need('user-id'), need('reason'), SYSTEM);
@@ -79,7 +97,7 @@ async function main(): Promise<number> {
         break;
       }
       default:
-        console.error('usage: users <provision|retry|deactivate|activate> [options] (see src/cli/users.ts)');
+        console.error('usage: users <provision|retry|deactivate|activate|bootstrap-super-admin> [options] (see src/cli/users.ts)');
         return 2;
     }
     console.log(JSON.stringify(out));
