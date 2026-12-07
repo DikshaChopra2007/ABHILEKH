@@ -115,6 +115,7 @@ Further rules:
 - On Windows, use **named Docker volumes** (inside the WSL 2 filesystem), not bind mounts to `C:\`. Bind mounts are slow and have permission issues.
 - Do not place volumes inside the OneDrive-synced project folder: syncing a live database or object store corrupts it.
 - **Production:** every data-bearing volume above, plus the Docker data root (container logs), is on encrypted storage (DOCUMENT_STORAGE_DESIGN §10).
+- **Phase 6 test stack (design APPROVED 2026-12-07, not created):** a separate Compose project `abhilekh-test` (`docker-compose.test.yml`) adds one volume, `abhilekh-test_pg_test_data` (test PostgreSQL server; synthetic data only; no backup). Its Keycloak has no volume. No existing volume is reused or touched. Removing `pg_test_data` is a product-owner action only. Design: [PHASE_6_TEST_ISOLATION_DESIGN.md](PHASE_6_TEST_ISOLATION_DESIGN.md).
 
 ## 7. Network boundaries
 
@@ -134,6 +135,8 @@ Dev port bindings, **all bound to `127.0.0.1`**:
 | backend | 3000 |
 
 ClamAV is not published in staging or production. **In development** it is published on `127.0.0.1:3310`, because the backend runs on the host (like postgres).
+**Phase 6 test stack (design APPROVED 2026-12-07, not created):** project `abhilekh-test` has its own network `test`, joined only by `postgres-test` (`127.0.0.1:5433`) and `keycloak-test` (`127.0.0.1:8081`, realm `abhilekh-test`); it is not connected to `abhilekh_app` or `abhilekh_data`. The test runner runs on the host, which Docker networking can't confine, so the boundary for host processes is enforced by separate servers, test-only passwords and client secrets (a connection to a dev service fails authentication), never loading the root `.env`, and a preflight that checks the server marker `cluster_name=abhilekh-test`, the database name and the issuer before any operation (PHASE_6_TEST_ISOLATION_DESIGN.md §6). These are application- and credential-level controls, not network isolation for host processes.
+
 Production: only the reverse proxy publishes 443. Backend and Keycloak are reached through the proxy. **The object store is never published.**
 
 ## 8. Environment variables
@@ -201,15 +204,19 @@ Production adds WAL archiving. A restore drill is performed before V1 release (T
 
 Recommended `%UserProfile%\.wslconfig`: `memory=8GB`, `processors=4`.
 
+**Phase 6 test stack (design APPROVED 2026-12-07, not created):** `postgres-test` 256 MiB limit (expected about 50 MiB), `keycloak-test` 768 MiB limit (expected about 650 MiB). It runs only during test runs and is stopped afterwards. Measured on 2026-12-07: the Docker VM has about 7.6 GiB; the four dev services used about 1.8 GiB; the host had 0.8 GB free, so running ClamAV and the test stack together may be tight (PHASE_6_TEST_ISOLATION_DESIGN.md §5.2). The launcher `tools/test-stack/test-stack.mjs` refuses to start the stack below fixed thresholds (host available: 1.5 GiB for PostgreSQL only, 2.25 GiB with Keycloak; at the measured 1.0 GB it would refuse) and never stops dev services.
+
 ## 12. Local development workflow
 
 1. Copy `infra/.env.example` → `infra/.env` and `backend/.env.example` → `backend/.env`, then fill in local values.
 2. `docker compose --profile storage --profile scan up -d` (drop a profile to skip that service). On an existing database volume, run `02-databases.sh` once (infra/README.md).
 3. `npm run db:migrate` (runs `prisma migrate deploy` with `MIGRATION_DATABASE_URL`) → `npm run db:seed:reference` → `npm run db:seed:dev` (synthetic data, refuses to run unless `APP_ENV=development`).
-4. `npm run bootstrap:super-admin -- --username … --email …` (once).
+4. Create the first Super Admin once with the server-side Users CLI command `npm run users -- bootstrap-super-admin …` (**D-7, approved 2026-12-07:** CLI only, no HTTP route; new user only; refused while an ACTIVE or PENDING_PROVISIONING Super Admin exists; usable for break-glass recovery when no Super Admin exists; built in Phase 6 milestone M6). The initial Super Admin signs in with a password only until SEC-MFA (D-9). **No Keycloak realm change is made in Phase 6** (D-9).
 5. `npm run start:dev`.
 
 Tests use a separate database (`abhilekh_test`) and separate buckets (`*-test`), created by the test setup with owner and admin credentials.
+
+**Phase 6 (design APPROVED 2026-12-07, not created):** Phase 6 database, migration and backend-integration tests use the separate test stack instead (`docker compose -f docker-compose.test.yml --env-file .env.test …`; databases `abhilekh_phase6_migration_test` and `abhilekh_phase6_migration_shadow` on the test server; Keycloak realm `abhilekh-test`). Phase 6 doesn't use or reset `abhilekh_test`, `abhilekh_shadow`, the development database or the development realm. Starting, resetting and stopping the test stack each need the product owner's explicit go-ahead (PHASE_6_TEST_ISOLATION_DESIGN.md §5, §8). The backend's object-store and ClamAV readiness checks run against in-process test stubs, not the dev services (§4 there).
 
 ## 13. Production configuration considerations (Q-26)
 

@@ -49,6 +49,16 @@ The new Keycloak user must set a password at first sign-in (`UPDATE_PASSWORD`). 
 
 ABHILEKH never stores, asks for or prints a password.
 
+**Planned in Phase 6 (approved design, not built yet; PHASE_6_FINAL_DESIGN_PROPOSAL):**
+
+- `provision` gains department and role options (`departmentId` optional only for platform-level users, D-10; requested roles are written in TX1 — the narrow R-11a exception).
+- `bootstrap-super-admin` creates the first Super Admin (D-7): CLI only, no HTTP route, new user only, refused while an ACTIVE or PENDING_PROVISIONING Super Admin exists; milestone M6.
+- `sync-idp --user-id <id>` re-applies the Keycloak enabled state from the database (BL-P5-01).
+- Retry also checks username and email before linking (D-12b).
+- No `mfa-required` sync or OTP flow in Phase 6 (SEC-MFA, D-9).
+
+Phase 6 tests keep `node:test` (B-06, accepted deviation, recorded in TESTING_STRATEGY) and run only against the isolated Phase 6 test environment.
+
 One-time realm step on an existing development stack (the realm file is imported on first start only):
 
 ```powershell
@@ -59,9 +69,31 @@ node infra/keycloak/apply-user-profile.mjs
 cd backend; npm run typecheck; npm test
 ```
 
-`npm test` compiles `src/` and `test/` with `tsc`, then runs `node:test` on the output. The e2e tests need the stack running.
+`npm test` compiles `src/` and `test/` with `tsc`, then runs `node:test` on the output, through the test-stack launcher. The e2e tests need the isolated test stack running (see below); they no longer use the development stack.
 
 After changing `database/` or `storage/` source, run `npm run build` in that package. The backend uses their compiled `dist/`.
+
+### Tests on the isolated Phase 6 test stack
+
+From Phase 6, database and integration tests run **only** on the isolated test
+stack (`infra/README.md`, PHASE_6_TEST_ISOLATION_DESIGN.md), never on the
+development database, realm, object store or ClamAV:
+
+```powershell
+cd backend; npm run test:unit
+```
+
+```powershell
+cd backend; npm run test:e2e
+```
+
+Both go through `tools/test-stack/test-stack.mjs run …`, which gives the test
+process an environment built only from `.env.test`. `test/support/test-environment.ts`
+refuses to run if that environment is missing or names a development port or
+variable, verifies the test server marker before any test, and starts the S3
+and clamd stubs; `test/support/keycloak.ts` verifies the test realm and allows
+admin requests only to `/admin/realms/abhilekh-test/` on `localhost:8081`.
+`test:unit` needs no service. `test:e2e` needs `up full` (B-KC and B-E2E-03 use Keycloak).
 
 ## Structure
 
@@ -137,5 +169,6 @@ backend/
 
 ## Not in this phase (by design)
 
-- Phase 6: roles, departments and memberships; `PermissionGuard` and the permission matrix; the `/users` HTTP API; `primary_department_id`; `mfa-required` group sync and the conditional OTP flow (AUTH-009).
+- Phase 6 (design approved; milestones M0–M8): roles, departments and memberships; `PermissionGuard` and the permission matrix; the `/users` HTTP API; `primary_department_id`; the bootstrap CLI command.
+- SEC-MFA (separate milestone, D-9): `mfa-required` group sync and the conditional OTP flow (AUTH-009).
 - Later: throttling, `TransactionRunner` and Prisma error mapping, the audit query API, malware-scan module, upload pipeline, business modules, ESLint boundary rules, the backend container image (`app` profile).

@@ -3,7 +3,9 @@
 // Tables so far:
 //   - `audit_events` (DATABASE_DESIGN §4.17): infrastructure baseline;
 //   - `users` and `auth_sessions` (§4.2, §4.3): Phase 5, authentication.
-//     `users.primary_department_id` arrives with `departments` in Phase 6.
+//   - Phase 6: `departments`, `department_memberships`, `roles`,
+//     `user_role_assignments`, `department_membership_history` and
+//     `users.primary_department_id` (M0b, approved 2026-12-07).
 // The other V1 tables are added by the phases that use them.
 //
 // Prisma cannot express everything the design needs (DATABASE_DESIGN §6). Those
@@ -93,22 +95,27 @@ enum UserStatus {
 /// constraints (username pattern, lowercase email, ACTIVE => subject) and the
 /// trigger users_subject_immutable (a subject, once set, never changes).
 model User {
-  id                String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  keycloakSubject   String?    @unique @map("keycloak_subject") @db.VarChar(255)
-  username          String     @unique @db.VarChar(64)
-  email             String     @unique @db.VarChar(320)
-  fullName          String     @map("full_name") @db.VarChar(200)
-  designation       String?    @db.VarChar(120)
-  serviceNumber     String?    @unique @map("service_number") @db.VarChar(64)
-  status            UserStatus @default(PENDING_PROVISIONING)
-  statusReason      String?    @map("status_reason") @db.VarChar(500)
-  statusChangedAt   DateTime?  @map("status_changed_at") @db.Timestamptz(3)
-  statusChangedById String?    @map("status_changed_by") @db.Uuid
-  lastSeenAt        DateTime?  @map("last_seen_at") @db.Timestamptz(3)
-  createdById       String?    @map("created_by") @db.Uuid
-  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt         DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
-  rowVersion        Int        @default(1) @map("row_version")
+  id                  String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  keycloakSubject     String?    @unique @map("keycloak_subject") @db.VarChar(255)
+  username            String     @unique @db.VarChar(64)
+  email               String     @unique @db.VarChar(320)
+  fullName            String     @map("full_name") @db.VarChar(200)
+  designation         String?    @db.VarChar(120)
+  serviceNumber       String?    @unique @map("service_number") @db.VarChar(64)
+  status              UserStatus @default(PENDING_PROVISIONING)
+  statusReason        String?    @map("status_reason") @db.VarChar(500)
+  statusChangedAt     DateTime?  @map("status_changed_at") @db.Timestamptz(3)
+  statusChangedById   String?    @map("status_changed_by") @db.Uuid
+  lastSeenAt          DateTime?  @map("last_seen_at") @db.Timestamptz(3)
+  createdById         String?    @map("created_by") @db.Uuid
+  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  rowVersion          Int        @default(1) @map("row_version")
+  /// Phase 6 (D-14): optional display default only; never used for
+  /// authorization. Composite FK (id, primary_department_id) ->
+  /// department_memberships(user_id, department_id); guard G-1: the membership
+  /// must be ACTIVE at commit.
+  primaryDepartmentId String?    @map("primary_department_id") @db.Uuid
 
   statusChangedBy User?         @relation("UserStatusChangedBy", fields: [statusChangedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
   statusChanges   User[]        @relation("UserStatusChangedBy")
@@ -116,7 +123,21 @@ model User {
   createdUsers    User[]        @relation("UserCreatedBy")
   sessions        AuthSession[]
 
+  primaryMembership DepartmentMembership? @relation("UserPrimaryMembership", fields: [id, primaryDepartmentId], references: [userId, departmentId], onDelete: Restrict, onUpdate: Restrict)
+
+  // Phase 6 back-relations (no columns).
+  memberships            DepartmentMembership[]        @relation("MembershipUser")
+  membershipsAdded       DepartmentMembership[]        @relation("MembershipAddedBy")
+  membershipsEnded       DepartmentMembership[]        @relation("MembershipEndedBy")
+  roleAssignments        UserRoleAssignment[]          @relation("AssignmentUser")
+  roleAssignmentsGranted UserRoleAssignment[]          @relation("AssignmentGrantedBy")
+  roleAssignmentsRevoked UserRoleAssignment[]          @relation("AssignmentRevokedBy")
+  departmentsCreated     Department[]                  @relation("DepartmentCreatedBy")
+  departmentsChanged     Department[]                  @relation("DepartmentStatusChangedBy")
+  membershipHistoryActs  DepartmentMembershipHistory[] @relation("HistoryActor")
+
   @@index([status])
+  @@index([primaryDepartmentId])
   @@map("users")
 }
 
@@ -137,4 +158,175 @@ model AuthSession {
 
   @@index([userId, firstSeenAt(sort: Desc)])
   @@map("auth_sessions")
+}
+
+// ============================================================================
+// Phase 6 (M0b rev. 2, APPROVED 2026-12-07): departments, memberships,
+// membership history, roles and role assignments. Hand-written SQL (CHECKs,
+// partial/functional indexes, triggers, guards G-1..G-3, grants, role seed) is
+// in the migration "…_departments_and_roles" (M0b §10.3).
+// ============================================================================
+
+enum DepartmentStatus {
+  ACTIVE
+  INACTIVE
+
+  @@map("department_status")
+}
+
+enum MembershipStatus {
+  ACTIVE
+  ENDED
+
+  @@map("membership_status")
+}
+
+enum RoleScope {
+  PLATFORM
+  DEPARTMENT
+
+  @@map("role_scope")
+}
+
+enum MembershipEventType {
+  MEMBERSHIP_CREATED
+  MEMBERSHIP_REINSTATED
+  MEMBERSHIP_ENDED
+  ROLE_GRANTED
+  ROLE_REVOKED
+
+  @@map("membership_event_type")
+}
+
+/// Organisational unit (DATABASE_DESIGN §4.4). Never deleted; deactivated.
+/// Hand-written: code pattern CHECK, name-not-blank CHECK, unique lower(name),
+/// inactive-reason CHECK, row_version CHECK, trigger departments_code_immutable,
+/// column-level UPDATE grant.
+model Department {
+  id                String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code              String           @unique @db.VarChar(16)
+  name              String           @db.VarChar(200)
+  description       String?          @db.VarChar(2000)
+  status            DepartmentStatus @default(ACTIVE)
+  statusReason      String?          @map("status_reason") @db.VarChar(500)
+  statusChangedAt   DateTime?        @map("status_changed_at") @db.Timestamptz(3)
+  statusChangedById String?          @map("status_changed_by") @db.Uuid
+  createdById       String?          @map("created_by") @db.Uuid
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  rowVersion        Int              @default(1) @map("row_version")
+
+  statusChangedBy User? @relation("DepartmentStatusChangedBy", fields: [statusChangedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdBy       User? @relation("DepartmentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  memberships     DepartmentMembership[]
+  roleAssignments UserRoleAssignment[]
+
+  @@index([status])
+  @@map("departments")
+}
+
+/// Current state of one user's membership of one department (D-4, D-13).
+/// One row per (user, department), ever; reinstatement reuses the row (SA only,
+/// D-5a). History lives in department_membership_history (D-6).
+/// Hand-written: ended/reason/cause CHECKs, identity-immutable trigger,
+/// guards G-1..G-3, column-level UPDATE grant.
+model DepartmentMembership {
+  id           String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String           @map("user_id") @db.Uuid
+  departmentId String           @map("department_id") @db.Uuid
+  status       MembershipStatus @default(ACTIVE)
+  startedAt    DateTime         @default(now()) @map("started_at") @db.Timestamptz(3)
+  addedById    String?          @map("added_by") @db.Uuid
+  endedAt      DateTime?        @map("ended_at") @db.Timestamptz(3)
+  endedById    String?          @map("ended_by") @db.Uuid
+  endReason    String?          @map("end_reason") @db.VarChar(500)
+  endCause     String?          @map("end_cause") @db.VarChar(32)
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user       User       @relation("MembershipUser", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  addedBy    User?      @relation("MembershipAddedBy", fields: [addedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  endedBy    User?      @relation("MembershipEndedBy", fields: [endedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  roleAssignments UserRoleAssignment[]          @relation("AssignmentMembership")
+  primaryOf       User[]                        @relation("UserPrimaryMembership")
+  history         DepartmentMembershipHistory[]
+
+  @@unique([userId, departmentId])
+  @@index([departmentId, status])
+  @@map("department_memberships")
+}
+
+/// Reference data, seeded by the migration (8 roles). Read-only to the app.
+model Role {
+  code        String    @id @db.VarChar(40)
+  name        String    @db.VarChar(100)
+  description String?   @db.VarChar(500)
+  scope       RoleScope
+  isSystem    Boolean   @default(true) @map("is_system")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  assignments UserRoleAssignment[]
+
+  @@unique([code, scope])
+  @@map("roles")
+}
+
+/// Role grants. Revoked rows are kept forever and can't be revived (trigger
+/// user_role_assignments_revoke_once). Hand-written: scope/department CHECK,
+/// revoke CHECKs, partial unique index for active grants (NULLS NOT
+/// DISTINCT), partial lookup indexes, trigger, guards, column-level UPDATE grant.
+model UserRoleAssignment {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  roleCode     String    @map("role_code") @db.VarChar(40)
+  roleScope    RoleScope @map("role_scope")
+  departmentId String?   @map("department_id") @db.Uuid
+  grantedById  String?   @map("granted_by") @db.Uuid
+  grantedAt    DateTime  @default(now()) @map("granted_at") @db.Timestamptz(3)
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokedById  String?   @map("revoked_by") @db.Uuid
+  revokeReason String?   @map("revoke_reason") @db.VarChar(500)
+  revokeCause  String?   @map("revoke_cause") @db.VarChar(32)
+
+  user       User                  @relation("AssignmentUser", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  role       Role                  @relation(fields: [roleCode, roleScope], references: [code, scope], onDelete: Restrict, onUpdate: Restrict)
+  department Department?           @relation(fields: [departmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  membership DepartmentMembership? @relation("AssignmentMembership", fields: [userId, departmentId], references: [userId, departmentId], onDelete: Restrict, onUpdate: Restrict)
+  grantedBy  User?                 @relation("AssignmentGrantedBy", fields: [grantedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  revokedBy  User?                 @relation("AssignmentRevokedBy", fields: [revokedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  history DepartmentMembershipHistory[]
+
+  // Lookup indexes are partial (WHERE revoked_at IS NULL) and therefore
+  // hand-written; Prisma ignores partial indexes (T-DB-12a).
+  @@map("user_role_assignments")
+}
+
+/// Append-only membership history (D-6). abhilekh_app: SELECT plus
+/// column-level INSERT; triggers reject UPDATE, DELETE and TRUNCATE for every
+/// role and set occurred_at. Not cryptographically immutable (AD-09).
+model DepartmentMembershipHistory {
+  id               BigInt              @id @default(autoincrement())
+  membershipId     String              @map("membership_id") @db.Uuid
+  eventType        MembershipEventType @map("event_type")
+  roleAssignmentId String?             @map("role_assignment_id") @db.Uuid
+  roleCode         String?             @map("role_code") @db.VarChar(40)
+  cause            String              @db.VarChar(32)
+  reason           String?             @db.VarChar(500)
+  actorType        ActorType           @map("actor_type")
+  actorUserId      String?             @map("actor_user_id") @db.Uuid
+  requestId        String?             @map("request_id") @db.VarChar(64)
+  /// Set by the database only (trigger), like audit_events.occurred_at.
+  occurredAt       DateTime            @default(now()) @map("occurred_at") @db.Timestamptz(3)
+
+  membership     DepartmentMembership @relation(fields: [membershipId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  roleAssignment UserRoleAssignment?  @relation(fields: [roleAssignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actorUser      User?                @relation("HistoryActor", fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([membershipId, id])
+  @@index([roleAssignmentId])
+  @@map("department_membership_history")
 }

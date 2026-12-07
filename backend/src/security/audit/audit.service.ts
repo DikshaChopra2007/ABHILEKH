@@ -26,12 +26,26 @@ const METADATA_ALLOW_LIST = {
   'auth.logout': ['idpSessionEnded'],
   'auth.token_rejected': ['check', 'suppressedSincePrevious'],
   'auth.access_denied': ['suppressedSincePrevious'],
-  'user.provision': ['stage', 'username', 'idpError'],
-  'user.provision_retry': ['stage', 'idpError', 'linkedExisting'],
-  'user.activate': ['reason', 'idpSyncPending'],
-  'user.deactivate': ['reason', 'sessionsEnded', 'idpSyncPending'],
+  'user.provision': ['stage', 'username', 'idpError', 'departmentId', 'roles', 'permission'],
+  'user.provision_retry': ['stage', 'idpError', 'linkedExisting', 'mismatch', 'permission'],
+  'user.update': ['fields', 'primaryDepartmentBefore', 'primaryDepartmentAfter', 'self', 'idpSyncPending', 'permission'],
+  'user.activate': ['reason', 'idpSyncPending', 'permission'],
+  'user.deactivate': ['reason', 'sessionsEnded', 'idpSyncPending', 'membershipsEnded', 'rolesRevoked', 'primaryCleared', 'permission'],
+  'user.credential_reset': ['actions', 'idpError', 'permission'],
+  'user.idp_sync': ['enabled', 'emailSynced', 'idpError', 'permission'],
   'user.idp_sync_failed': ['operation', 'idpError'],
-  'system.bootstrap_super_admin': ['username'],
+  // Phase 6: DENIED-only read actions, so a refused list or view names what was attempted (§2.4).
+  'user.read': ['permission', 'departmentId'],
+  'department.read': ['permission', 'departmentId'],
+  'role.assign': ['role', 'departmentId', 'assignmentId', 'rolesBefore', 'rolesAfter', 'permission'],
+  'role.revoke': ['role', 'departmentId', 'assignmentId', 'reason', 'cause', 'rolesBefore', 'rolesAfter', 'permission'],
+  'department.create': ['code', 'name', 'permission'],
+  'department.update': ['fields', 'nameBefore', 'nameAfter', 'permission'],
+  'department.deactivate': ['reason', 'permission'],
+  'department.reactivate': ['reason', 'permission'],
+  'department.membership_add': ['membershipId', 'departmentId', 'userId', 'reinstated', 'permission'],
+  'department.membership_end': ['membershipId', 'departmentId', 'userId', 'reason', 'rolesRevoked', 'primaryCleared', 'permission'],
+  'system.bootstrap_super_admin': ['username', 'stage', 'idpError'],
 } as const satisfies Record<string, readonly string[]>;
 
 export type AuditAction = keyof typeof METADATA_ALLOW_LIST;
@@ -52,6 +66,8 @@ export interface AuditEventInput {
   actor?: AuditActorInput;
   resourceType?: string;
   resourceId?: string;
+  /** Context column: the department the action concerns (searchable trail, §2.1). */
+  departmentId?: string | null;
   metadata?: Record<string, unknown>;
 }
 
@@ -116,6 +132,7 @@ export class AuditService {
       reasonCode: event.reasonCode ?? null,
       resourceType: event.resourceType ?? null,
       resourceId: event.resourceId ?? null,
+      departmentId: event.departmentId ?? null,
       requestId: ctx?.requestId ?? null,
       ipAddress: ctx?.ip ?? null,
       userAgent: ctx?.userAgent ?? null,

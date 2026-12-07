@@ -1,15 +1,21 @@
 // Starts the real application (same bootstrap as main.ts) on an ephemeral
-// loopback port, against the development stack. Logs are silenced.
+// loopback port, against the ISOLATED PHASE 6 TEST STACK only (test PostgreSQL
+// on 5433, test Keycloak realm abhilekh-test, in-process S3 and clamd stubs).
+// Logs are silenced. Run through: node tools/test-stack/test-stack.mjs run backend-e2e
 import 'reflect-metadata';
 import type { DynamicModule, INestApplication } from '@nestjs/common';
 import { createApp } from '../../src/bootstrap';
 import { loadConfig, type AppConfig } from '../../src/platform/config/app-config';
 import { loadDevelopmentEnvFile } from '../../src/platform/config/load-env';
 
+import { assertTestValues, stubOverrides } from './test-environment';
+
 loadDevelopmentEnvFile();
 
+/** Per-test overrides pass the same deny-list (dev ports refused); stubs replace the object store and ClamAV. */
 export function testConfig(overrides: Record<string, string> = {}): AppConfig {
-  return loadConfig({ ...process.env, LOG_LEVEL: 'silent', APP_PORT: '0', ...overrides });
+  assertTestValues(overrides, { overrides: true });
+  return loadConfig({ ...process.env, LOG_LEVEL: 'silent', APP_PORT: '0', ...stubOverrides(), ...overrides });
 }
 
 export interface RunningApp { app: INestApplication; url: (path: string) => string; close: () => Promise<void> }

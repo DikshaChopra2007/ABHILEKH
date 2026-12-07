@@ -232,6 +232,8 @@ Implement secure identity integration and application user management.
 ### Completion Criteria
 Valid users can authenticate and invalid, expired or unauthorized identities cannot access protected endpoints.
 
+**Note (D-19, approved with scope condition 2026-12-06; recorded 2026-12-07):** Phase 5 delivered "user profile management", "account activation and deactivation" and "user administration" as services and an operator CLI. Their **HTTP API moves to Phase 6**, because it needs the Phase 6 permission guard; it is included there only where this plan requires it and within the approved authorization boundaries.
+
 ## 8. Phase 6 — Department and Authorization Management
 
 ### Objectives
@@ -255,6 +257,14 @@ Establish department and permission foundations.
 
 ### Completion Criteria
 Users cannot access administrative operations, departments or protected resources without the required permissions.
+
+**Phase 6 decisions (product owner, 2026-12-06 and 2026-12-07; recorded 2026-12-07).** Detail: `design/PHASE_6_FINAL_DESIGN_PROPOSAL.md` §0–§0e and §12.
+- **Define the `AUDITOR` platform role and the audit-reading permission (`audit:read`)** in Phase 6 (Q-15). Only `AUDITOR` reads audit records; the audit-reading API is built in Phase 9.
+- **Schema-design review gate before migrations** (D-13 conditions C13-11, C13-12): met by the approved M0b schema design. Migrations are tested only on the isolated Phase 6 test server; the development database is migrated only with separate approval.
+- **User-administration HTTP API** moved here from Phase 5 (D-19).
+- **"Case-level authorization foundations"** means reusable, unit-tested code only (case-role matrix, eligibility function, policy interfaces); case tables and case functionality stay in Phase 7 (D-11).
+- **Not in Phase 6:** MFA synchronisation and the conditional OTP flow move to a **separate security milestone SEC-MFA** (D-9); category management moves to Phases 7 and 8 (D-16).
+- **Implementation plan (C13-12) approved 2026-12-07:** milestones M0–M8 in order, a review stop after each, isolated test environment only, no commit or push without explicit approval.
 
 ## 9. Phase 7 — Case Management Backend
 
@@ -346,7 +356,7 @@ Establish traceability for sensitive operations.
 - Record document activities.
 - Record administrative actions.
 - Record denied access attempts.
-- Restrict audit access.
+- Restrict audit access. **(Q-15, approved 2026-12-06: the audit-reading API is restricted to users holding the platform-level `AUDITOR` role; Super Admins and Department Admins get no audit reading through their roles.)**
 - Prevent ordinary users from modifying or deleting audit events.
 - Implement audit search and filtering.
 

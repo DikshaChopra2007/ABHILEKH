@@ -1,21 +1,32 @@
 // The authenticated, provisioned, ACTIVE user behind a request
 // (AUTHORIZATION_DESIGN §2.4). Built fresh from the database on every request:
-// nothing is cached across requests, so deactivation and logout take effect
-// on the very next call (§10).
+// nothing is cached across requests, so deactivation, role revocation,
+// membership end and logout take effect on the very next call (§10).
 //
-// Phase 5 carries identity only. Platform and department roles and
-// memberships are added in Phase 6, from `user_role_assignments` and
-// `department_memberships`; never from token claims.
+// Roles and memberships come ONLY from `user_role_assignments` and
+// `department_memberships` (Phase 6, M3); never from token claims (AD-03).
 import { createParamDecorator, type ExecutionContext } from '@nestjs/common';
 import type { Request } from 'express';
+import type { AuthorizationSubject } from '../authorization/subject';
 import type { VerifiedToken } from './token-verifier.service';
 
-export interface Actor {
+export interface ActorMembership {
+  readonly membershipId: string;
+  readonly departmentId: string;
+  readonly departmentCode: string;
+  readonly departmentName: string;
+  readonly departmentStatus: 'ACTIVE' | 'INACTIVE';
+}
+
+export interface Actor extends AuthorizationSubject {
   readonly userId: string;
   readonly keycloakSubject: string;
   readonly username: string;
-  /** The token's `sid`, if present. */
-  readonly sessionId?: string;
+  /** The token's `sid` (required since D-12a). */
+  readonly sessionId: string;
+  /** The actor's ACTIVE memberships, by department id (any department status). */
+  readonly memberships: ReadonlyMap<string, ActorMembership>;
+  readonly primaryDepartmentId: string | null;
 }
 
 export interface AuthenticatedRequest extends Request {

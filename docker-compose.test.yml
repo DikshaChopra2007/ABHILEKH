@@ -1,0 +1,133 @@
+# ABHILEKH V1 — ISOLATED PHASE 6 TEST STACK (Option B)
+#
+# Design: docs/versions/V1/design/PHASE_6_TEST_ISOLATION_DESIGN.md
+#
+# A separate Compose project ("abhilekh-test") with its own PostgreSQL server
+# and its own Keycloak. It shares NOTHING with the development project
+# "abhilekh": no network, volume, file, secret or depends_on.
+#
+# Operate it ONLY through the launcher, which always passes
+#   -p abhilekh-test -f docker-compose.test.yml --env-file .env.test
+# and checks memory before every start:
+#   node tools/test-stack/test-stack.mjs check
+#
+# Every start, stop or reset needs the product owner's go-ahead (§5.1).
+# There is deliberately no command here or in the launcher that removes the
+# test volume; that is a product-owner action only.
+
+name: abhilekh-test
+
+x-defaults: &defaults
+  restart: "no"                       # never restarts by itself after a stop
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  # ---------------------------------------------------------------------------
+  # Test PostgreSQL server. Same pinned image as development; its own volume.
+  # cluster_name=abhilekh-test is the server marker the preflight checks
+  # (the development server has none).
+  # ---------------------------------------------------------------------------
+  postgres-test:
+    <<: *defaults
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: postgres
+      # Container-only: the launcher removes it from every test process.
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_SUPERUSER_PASSWORD:?Set TEST_POSTGRES_SUPERUSER_PASSWORD in .env.test}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"
+      # Read by infra/postgres/test-init/01-test-roles-and-databases.sh on first start only.
+      ABHILEKH_OWNER_PASSWORD: ${ABHILEKH_OWNER_PASSWORD:?Set ABHILEKH_OWNER_PASSWORD in .env.test}
+      ABHILEKH_APP_PASSWORD: ${ABHILEKH_APP_PASSWORD:?Set ABHILEKH_APP_PASSWORD in .env.test}
+    command:
+      - postgres
+      - -c
+      - cluster_name=abhilekh-test
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=30
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - timezone=UTC
+      - -c
+      - log_timezone=UTC
+    volumes:
+      - pg_test_data:/var/lib/postgresql/data
+      - ./infra/postgres/test-init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5433:5432"
+    networks:
+      - test
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "abhilekh_owner", "-d", "abhilekh_phase6_migration_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # ---------------------------------------------------------------------------
+  # Test Keycloak. Development file store inside the container (no volume):
+  # the realm survives stop/start and is lost when the container is removed
+  # (reset-idp). Imports ONLY the test realm; the dev realm file is not mounted.
+  # ---------------------------------------------------------------------------
+  keycloak-test:
+    <<: *defaults
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    command: ["start-dev", "--import-realm"]
+    environment:
+      # Explicit: the embedded development file store, never a database server.
+      KC_DB: dev-file
+      KC_HOSTNAME: http://localhost:8081
+      KC_HTTP_PORT: "8080"
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "false"
+      # Container-only: the launcher removes them from every test process.
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${TEST_KC_BOOTSTRAP_ADMIN_USERNAME:?Set TEST_KC_BOOTSTRAP_ADMIN_USERNAME in .env.test}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${TEST_KC_BOOTSTRAP_ADMIN_PASSWORD:?Set TEST_KC_BOOTSTRAP_ADMIN_PASSWORD in .env.test}
+      # Substituted into the test realm file at import time.
+      KC_WEB_CLIENT_SECRET: ${KC_WEB_CLIENT_SECRET:?Set KC_WEB_CLIENT_SECRET in .env.test}
+      KC_BACKEND_ADMIN_CLIENT_SECRET: ${KC_BACKEND_ADMIN_CLIENT_SECRET:?Set KC_BACKEND_ADMIN_CLIENT_SECRET in .env.test}
+      KC_WEB_REDIRECT_URI: ${KC_WEB_REDIRECT_URI:-http://localhost:3001/api/auth/callback}
+      KC_WEB_POST_LOGOUT_REDIRECT_URI: ${KC_WEB_POST_LOGOUT_REDIRECT_URI:-http://localhost:3001/}
+      JAVA_OPTS_KC_HEAP: "-XX:MaxRAMPercentage=70 -XX:InitialRAMPercentage=25"
+    volumes:
+      - ./infra/keycloak/realm-abhilekh-test.json:/opt/keycloak/data/import/realm-abhilekh-test.json:ro
+    ports:
+      - "127.0.0.1:8081:8080"
+    networks:
+      - test
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          head -n 1 <&3 | grep -q ' 200 '
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+volumes:
+  pg_test_data:
+
+networks:
+  # Joined by nothing else; the dev networks are never referenced.
+  test:

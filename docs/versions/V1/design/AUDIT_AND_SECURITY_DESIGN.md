@@ -5,6 +5,7 @@
 - The audit-table protection in §2.6 is **implemented and verified** in the baseline migration (`database/prisma/migrations/`), by tests T-DB-05…11 run as the real `abhilekh_app` role.
 - Malware scanning (§7) is **implemented and verified** in the infrastructure (T-SCAN, T-INT). The backend does not exist yet.
 - Results: INFRASTRUCTURE_VERIFICATION.md.
+**Phase 6 (M0, 2026-12-07):** the audit rules of the Phase 6 decisions (Q-15, D-2b, D-6, P-15 and §10 of [PHASE_6_FINAL_DESIGN_PROPOSAL.md](PHASE_6_FINAL_DESIGN_PROPOSAL.md), all approved) are recorded in §2.2, §2.4, §2.6, §2.6a and §2.8 below.
 **Honesty statement (PRD §5.3):** V1 audit records are stored in an append-only PostgreSQL table, protected against modification by the application and by ordinary users. **They are not cryptographically tamper-evident or immutable.** A database superuser or operator can alter them. Tamper evidence (hash chaining, external anchoring or WORM export) is planned for V2.
 
 ---
@@ -33,7 +34,7 @@ Each event is one row in `audit_events` (DATABASE_DESIGN §4.17):
 | Area | Action codes | Outcomes recorded |
 |---|---|---|
 | Authentication (Q-11) | `auth.login` (first sight of a new session), `auth.logout`, `auth.token_rejected`, `auth.access_denied` (unprovisioned, inactive user or ended session) | S / D |
-| Users | `user.provision`, `user.provision_retry`, `user.update`, `user.activate`, `user.deactivate`, `user.credential_reset`, `user.idp_sync_failed` | S / F / D |
+| Users | `user.provision`, `user.provision_retry`, `user.update`, `user.activate`, `user.deactivate`, `user.credential_reset`, `user.idp_sync_failed`, **`user.idp_sync`** (identity re-sync, BL-P5-01, Phase 6) | S / F / D |
 | Roles (RBAC-008) | `role.assign`, `role.revoke` | S / D |
 | Departments | `department.create`, `department.update`, `department.deactivate`, `department.reactivate`, `department.membership_add`, `department.membership_end` | S / D |
 | Reference data | `category.create`, `category.update` | S / D |
@@ -43,7 +44,7 @@ Each event is one row in `audit_events` (DATABASE_DESIGN §4.17):
 | Document access (AUD-005) | `document.preview`, `document.download` | S / D (fail closed) |
 | Sharing (Q-03, approved) | `document.grant_create` (records grantee, document, `expires_at`, reason), `document.grant_revoke` (records revoker and reason; `MEMBER_REMOVED` when caused by member removal), `document.grant_expired` (actor `SYSTEM`, written by the sweep or by grant creation). Access attempts with an expired or revoked grant are audited as `document.preview`/`document.download` DENIED with `reasonCode` `GRANT_EXPIRED` or `GRANT_REVOKED` | S / D |
 | Audit | `audit.query`, `audit.read` | S / D |
-| Operations | `storage.reconciliation_run`, `system.bootstrap_super_admin`, `system.seed_reference_data` | S / F |
+| Operations | `storage.reconciliation_run`, `system.bootstrap_super_admin` (CLI only, D-7; DENIED with `SUPER_ADMIN_EXISTS` when refused), `system.seed_reference_data` | S / F / D |
 
 **Not audited, by design** (to keep the trail meaningful): successful list and read calls on case and document **metadata**. They are frequent and low-risk, and the PRD and SCOPE list document access, not metadata reads. This is a decision for the product owner to confirm (part of Q-11). Denied reads **are** audited.
 
@@ -61,7 +62,7 @@ Keycloak performs login, so the backend cannot observe password or OTP failures.
 |---|---|---|
 | Missing, invalid or expired token (401) | App log (always) + `audit_events` `auth.token_rejected` | At most **1 audit row per source IP per reason per minute**, with an aggregated `count` in metadata (in-memory window). App-log lines are also rate-limited |
 | Unprovisioned or inactive user, ended session | `auth.access_denied` DENIED | Same as above, keyed by subject |
-| Permission or policy denial (403/404) | The attempted action with outcome DENIED + `reason_code` (e.g. `NOT_CASE_MEMBER`, `ROLE_NOT_HELD`, `CASE_READ_ONLY`, `SELF_MODIFICATION_FORBIDDEN`) | Not sampled: these come from authenticated users and matter most |
+| Permission or policy denial (403/404/409) | The attempted action with outcome DENIED + `reason_code` (e.g. `NOT_CASE_MEMBER`, `ROLE_NOT_HELD`, `CASE_READ_ONLY`, `SELF_MODIFICATION_FORBIDDEN`; Phase 6: `ROLE_NOT_GRANTABLE`, `TARGET_IS_ADMINISTRATOR`, `CROSS_DEPARTMENT_USER`, `LAST_SUPER_ADMIN`, `NOT_ACTIVE`, `USER_NOT_ACTIVE`, `DEPARTMENT_INACTIVE`) | Not sampled: these come from authenticated users and matter most. **Accepted risk (R-4, approved 2026-12-07):** until request rate limiting arrives in Phase 10 (BL-P5-04), a signed-in user can generate many DENIED rows; each names the user |
 | Validation failure on a mutating request | Recorded only for uploads (`FAILURE` + reason). Ordinary 400s are application-log only | — |
 
 ### 2.5 Sensitive-data handling (AUD-009)
@@ -82,7 +83,7 @@ Keycloak performs login, so the backend cannot observe password or OTP failures.
 
 | Layer | Control |
 |---|---|
-| API | No endpoint creates, updates or deletes audit events. Only `GET` with `audit:read` (AUDITOR, Q-15) |
+| API | No endpoint creates, updates or deletes audit events. Only `GET` with `audit:read`. **Q-15 (approved 2026-12-06): only users holding the platform-level `AUDITOR` role read audit records; Super Admins and Department Admins get no audit-reading permission through their roles.** Auditors get no general department or user directory access; information inside an authorized audit record may be shown with it (D-2b). The audit API is Phase 9; Phase 6 defines the role and `audit:read` only |
 | Application role | `abhilekh_app` has `SELECT` and a column-level `INSERT` on `audit_events` (every column except `id`, which is `GENERATED ALWAYS`). No `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES` or `TRIGGER`, and no access to the identity sequence. **Verified:** each of these, plus DROP, ALTER, DISABLE TRIGGER, CREATE, `SET ROLE` and `session_replication_role`, is refused with SQLSTATE 42501/428C9 (T-DB-07). `abhilekh_app` cannot connect to any other database (T-DB-10) |
 | Event time | Trigger `audit_events_set_occurred_at` (`BEFORE INSERT`) overwrites `occurred_at` with the database clock, so a client-supplied time is never stored (T-DB-07b). It replaces the earlier "no INSERT on `occurred_at`" grant, which is incompatible with Prisma 7 (DATABASE_DESIGN §4.17) |
 | Trigger | `audit_events_append_only`: `BEFORE UPDATE OR DELETE ON audit_events` → `RAISE EXCEPTION`. Also active for the owner role, unless the trigger is explicitly disabled. **Verified for the owner** (T-DB-09). Note: the dev PostgreSQL logs DDL only if `log_statement=ddl`, which is a production setting (INFRASTRUCTURE_DESIGN §3) |
@@ -91,12 +92,26 @@ Keycloak performs login, so the backend cannot observe password or OTP failures.
 | Read audit | Every audit query is itself audited |
 | Retention | Indefinite in V1. No purge path exists in the application |
 
+### 2.6a Internal audit read for identity re-sync (Q-15 clarification, approved 2026-12-07)
+
+BL-P5-01 (identity re-sync, Phase 6) **may read audit records internally** to find users whose Keycloak state may be out of step (for example after `user.idp_sync_failed`). It is a service-level query inside the module that owns identity sync: no route, no `audit:read` check, and no audit content returned to any caller beyond the list of affected users the function needs. **It grants no user, Super Admin or Department Admin permission to read audit records.**
+
 ### 2.7 Audit writing semantics
 
 - **Mutations:** the audit row is in the same transaction as the change. A failed audit insert rolls back the change.
 - **Document content access:** the audit row is committed **before** the first byte is sent. If it fails → 503, no content (fail closed).
 - **Denials and failures:** written outside the failed transaction. If writing the denial audit itself fails, the denial is still returned and an `error` log is emitted.
 - **Ordering:** `id` is monotonic per insert. `occurred_at` comes from the DB clock. Hosts must be NTP-synchronized (§12).
+
+### 2.8 Phase 6 administrative audit rules (P-15 and proposal §10, approved 2026-12-07)
+
+- Every administrative change writes its audit row **in the same transaction** (`AuditService.record(tx)`); every administrative denial is written with outcome `DENIED` and a `reason_code` (`recordOutsideTransaction`), under the attempted action.
+- `department_id` is filled whenever a department is involved.
+- Metadata is allow-listed per action; values are never free-form objects and never secrets. The per-action allow-lists are in the proposal §10 table.
+- **Membership history (D-6):** membership and department-role changes also write rows to the append-only `department_membership_history` table in the same transaction (DATABASE_DESIGN §4.5a). The history table complements the audit trail; it doesn't replace it. Like `audit_events`, it is **append-only by grants and triggers, not cryptographically immutable** (AD-09).
+- **Refusals for `PENDING_PROVISIONING` users** (R-11a, D-21): every administrative addition, end, revoke or deactivation refused with 409 `NOT_ACTIVE` is audited DENIED under the attempted action.
+- **Provisioning retry (D-12b):** a username or email mismatch is audited, and the user stays `PENDING_PROVISIONING`.
+- **Initial Super Admin (D-7):** created by the CLI bootstrap and audited `system.bootstrap_super_admin`. It signs in with a password only until the separate MFA milestone SEC-MFA (D-9) is implemented. This is a recorded limitation.
 
 ## 3. Secret management (NFR-SEC-003)
 

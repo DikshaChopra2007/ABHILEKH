@@ -129,8 +129,17 @@ What it sets up (AUTHORIZATION_DESIGN §2.1):
   bootstrap admin from `.env` and prints no credential.
 
 **Not configured yet (AUTH-009):** the conditional OTP login flow for the
-`mfa-required` group. It moves to Phase 6, together with the role-based sync of
-that group (AUTHORIZATION_DESIGN §2.1).
+`mfa-required` group and the role-based sync of that group. **Deferred to a
+separate security milestone, SEC-MFA (D-9, approved to defer 2026-12-06); not
+part of Phase 6.** No Keycloak realm change is made in Phase 6.
+
+**Super Admin bootstrap (D-7, approved 2026-12-07; built in Phase 6
+milestone M6):** the first Super Admin is created only by the server-side
+Users CLI command `bootstrap-super-admin`. There is no HTTP route. It creates a
+new user only, is refused while an ACTIVE or PENDING_PROVISIONING Super Admin
+exists, and can be used for break-glass recovery when none exists. It never
+handles passwords. Until SEC-MFA, the initial Super Admin signs in with a
+password only.
 
 ## First-time setup
 
@@ -223,6 +232,40 @@ cd tools/infra-check; npm ci; npm test                                          
 cd backend; npm ci; npm test                                                             # backend foundation (build database/ and storage/ first; backend/README.md)
 cd tools/storage-conformance; $env:PROVIDER="seaweedfs"; npm run run-all -- 3            # Q-06 evaluation stack
 ```
+
+## Isolated Phase 6 test stack (`docker-compose.test.yml`)
+
+Design: `docs/versions/V1/design/PHASE_6_TEST_ISOLATION_DESIGN.md`. A separate
+Compose project, `abhilekh-test`, with its own PostgreSQL server
+(`127.0.0.1:5433`, databases `abhilekh_phase6_migration_test` and
+`abhilekh_phase6_migration_shadow`, server marker `cluster_name=abhilekh-test`)
+and its own Keycloak (`127.0.0.1:8081`, realm `abhilekh-test` from
+`keycloak/realm-abhilekh-test.json`). It shares no network, volume, file or
+secret with the development project. The object store and ClamAV are replaced
+by in-process stubs in the backend tests.
+
+1. Create `.env.test` from `.env.test.example` with **new** random values;
+   never copy a value from `.env`. Optional check (reads both files, prints
+   key names only): `node tools/test-stack/compare-env-keys.mjs`.
+2. Use only the launcher, from the repository root:
+
+```powershell
+node tools/test-stack/test-stack.mjs check full
+```
+
+| Command | Effect | Go-ahead needed |
+|---|---|---|
+| `check [db\|full]` | Read-only memory, image, port and configuration report | No |
+| `up db --confirm` / `up full --confirm` | Check, then start (`--pull never`), wait healthy, verify the server marker (and issuer) | **Yes** |
+| `status` | `docker compose ps` for the test project | No |
+| `stop --confirm` | Stop the test containers; keeps the volume and the Keycloak container | **Yes** |
+| `reset-idp --confirm` | Remove and recreate only `keycloak-test` (fresh realm) | **Yes**, each time |
+| `run <suite>` | Run a test suite with a clean environment built from `.env.test` only | Covered by C13-12 |
+
+The launcher never stops or changes a development service, never removes a
+volume, and prints no secret. Removing the test volume is a product-owner action
+only. `node tools/test-stack/realm-parity.mjs` checks that the test realm matches
+the development realm except for its name.
 
 ## Open items
 

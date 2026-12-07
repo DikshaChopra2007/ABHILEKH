@@ -2,11 +2,11 @@
 // runtime role, can write and read audit events but cannot delete or update.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers.ts';
+import { TEST_DB } from './helpers.ts';
 import { createAppPrismaClient } from '../src/db.ts';
 
 test('T-DB-11 Prisma client (adapter-pg) as abhilekh_app: create/read allowed, update/delete refused', async () => {
-  const prisma = createAppPrismaClient('abhilekh_test');
+  const prisma = createAppPrismaClient(TEST_DB);
   try {
     const [{ current_user: who }] = await prisma.$queryRaw<{ current_user: string }[]>`select current_user`;
     assert.equal(who, 'abhilekh_app');

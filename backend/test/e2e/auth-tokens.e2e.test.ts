@@ -12,6 +12,8 @@ import { RequestMethod } from '@nestjs/common';
 import { DiscoveryModule, DiscoveryService, MetadataScanner } from '@nestjs/core';
 import { SignJWT } from 'jose';
 import { IS_PUBLIC } from '../../src/platform/common/http/public.decorator';
+import { REQUIRED_PERMISSION, type PermissionRequirement } from '../../src/security/authorization/require-permission.decorator';
+import { isPermission, PERMISSIONS } from '../../src/security/authorization/permissions';
 import { PrismaService } from '../../src/platform/database/prisma.service';
 import { UserProvisioningService } from '../../src/modules/users/user-provisioning.service';
 import { startFakeIssuer, unsignedToken, type FakeIssuer } from '../support/fake-issuer';
@@ -62,7 +64,9 @@ test('B-AUTH-02 a valid token of an ACTIVE user → 200 /me; roles in the token 
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.id, u.id);
   assert.equal(r.body.username, u.username);
-  assert.deepEqual([r.body.roles, r.body.capabilities, r.body.memberships, r.body.primaryDepartment], [[], [], [], null]);
+  // No grant in the database → no role; the token's realm/client roles and groups play no part (AD-03, T-AUTHZ-15).
+  assert.deepEqual([r.body.roles, r.body.memberships, r.body.primaryDepartment], [[], [], null]);
+  assert.deepEqual(r.body.capabilities, ['document:delete-attempt', 'reference:read', 'self:logout', 'self:read', 'self:update-preferences'], 'self-service only');
 });
 
 test('B-AUTH-03 invalid, expired and incorrectly signed tokens → 401 with the right code (one case each)', async () => {
@@ -93,6 +97,11 @@ test('B-AUTH-03 invalid, expired and incorrectly signed tokens → 401 with the 
     ['no subject', fake.token({ sub: undefined }), 'AUTH_TOKEN_INVALID'],
     ['subject longer than 255', fake.token({ sub: 'x'.repeat(256) }), 'AUTH_TOKEN_INVALID'],
     ['no expiry', fake.token({ ...ok, exp: undefined }), 'AUTH_TOKEN_INVALID'],
+    // D-12a (Phase 6): a token must carry a session id.
+    ['no sid (D-12a)', fake.token({ ...ok, sid: undefined }), 'AUTH_TOKEN_INVALID'],
+    ['empty sid (D-12a)', fake.token({ ...ok, sid: '' }), 'AUTH_TOKEN_INVALID'],
+    ['sid longer than 255 (D-12a)', fake.token({ ...ok, sid: 's'.repeat(256) }), 'AUTH_TOKEN_INVALID'],
+    ['non-string sid (D-12a)', fake.token({ ...ok, sid: 42 }), 'AUTH_TOKEN_INVALID'],
     ['garbage', 'aaaa.bbbb.cccc', 'AUTH_TOKEN_INVALID'],
   ];
   for (const [name, tok, code] of cases) {
@@ -159,6 +168,24 @@ test('B-AUTH-08 first sight of a session id = one auth.login, even with concurre
   assert.ok(me.lastSeenAt, 'last_seen_at recorded');
 });
 
+test('B-AUTH-08b BL-P5-05 a token reusing the session id of another user → 403 SESSION_ENDED, audited; no login row for the intruder', async () => {
+  const a = await provisioned();
+  const b = await provisioned();
+  const sid = randomUUID();
+  assert.equal((await get(await fake.token({ sub: a.sub, sid }))).status, 200);
+  const r = await get(await fake.token({ sub: b.sub, sid }));
+  assert.equal(r.status, 403);
+  assert.equal(r.body.code, 'SESSION_ENDED');
+  const [row] = await auditFor(r.requestId);
+  assert.deepEqual({ a: row.action, o: row.outcome, rc: row.reasonCode, uid: row.actorUserId }, { a: 'auth.access_denied', o: 'DENIED', rc: 'SESSION_ENDED', uid: b.id });
+  assert.equal((await prisma.authSession.findUniqueOrThrow({ where: { sessionId: sid } })).userId, a.id, 'the session stays with its owner');
+  assert.equal((await prisma.auditEvent.count({ where: { action: 'auth.login', sessionId: sid } })), 1);
+  // Concurrent first sight of one new sid by two users: at most one owner; the other is refused.
+  const sid2 = randomUUID();
+  const both = await Promise.all([get(await fake.token({ sub: a.sub, sid: sid2 })), get(await fake.token({ sub: b.sub, sid: sid2 }))]);
+  assert.deepEqual(both.map((x) => x.status).sort(), [200, 403], JSON.stringify(both.map((x) => x.body)));
+});
+
 test('B-AUTH-09 logout: 204, session ended and audited; the same token is then refused; logout is idempotent; a new session works', async () => {
   const u = await provisioned();
   const sid = randomUUID();
@@ -215,13 +242,13 @@ test('B-AUTH-11 identity provider unreachable → 503 DEPENDENCY_UNAVAILABLE, no
   } finally { await app.close(); await closed.close(); await down.close(); }
 });
 
-test('B-AUTH-12 route coverage: only /health/live and /health/ready are public; every other route answers 401 without a token', async () => {
+test('B-AUTH-12 / T-AUTHZ-20 route coverage: only /health/live and /health/ready are public; every other route declares exactly one permission and answers 401 without a token', async () => {
   // A separate instance with DiscoveryModule (the application itself does not import it).
   const app = await startApp(cfg(fake.issuer), [DiscoveryModule]);
   try {
   const discovery = app.app.get(DiscoveryService);
   const scanner = app.app.get(MetadataScanner);
-  const routes: Array<{ name: string; method: string; path: string; isPublic: boolean }> = [];
+  const routes: Array<{ name: string; method: string; path: string; isPublic: boolean; req?: PermissionRequirement }> = [];
   for (const w of discovery.getControllers()) {
     const cls = w.metatype as (new (...a: never[]) => unknown) | undefined;
     if (!cls || !w.instance) continue;
@@ -232,12 +259,18 @@ test('B-AUTH-12 route coverage: only /health/live and /health/ready are public; 
       if (sub === undefined) continue;
       const method = RequestMethod[Reflect.getMetadata('method', handler) as number];
       const full = `/api/v1/${[base, String(sub)].map((x) => x.replace(/^\/|\/$/g, '')).filter(Boolean).join('/')}`;
-      routes.push({ name: `${cls.name}.${name}`, method, path: full, isPublic: Boolean(Reflect.getMetadata(IS_PUBLIC, handler) ?? Reflect.getMetadata(IS_PUBLIC, cls)) });
+      routes.push({ name: `${cls.name}.${name}`, method, path: full, isPublic: Boolean(Reflect.getMetadata(IS_PUBLIC, handler) ?? Reflect.getMetadata(IS_PUBLIC, cls)), req: Reflect.getMetadata(REQUIRED_PERMISSION, handler) });
     }
   }
   assert.deepEqual(routes.filter((r) => r.isPublic).map((r) => r.path).sort(), ['/api/v1/health/live', '/api/v1/health/ready']);
   const protectedRoutes = routes.filter((r) => !r.isPublic);
-  assert.ok(protectedRoutes.length >= 2, JSON.stringify(routes));
+  assert.ok(protectedRoutes.length >= 3, JSON.stringify(routes));
+  for (const r of routes) {
+    if (r.isPublic) { assert.equal(r.req, undefined, `${r.name}: a public route declares no permission`); continue; }
+    assert.ok(r.req && isPermission(r.req.permission), `${r.name} (${r.method} ${r.path}) has no @RequirePermission (P-12)`);
+    assert.notEqual(r.req.permission, 'audit:read', `${r.name}: no Phase 6 route declares audit:read (the audit API is Phase 9)`);
+    if (PERMISSIONS[r.req.permission] !== 'SELF') assert.ok(r.req.audit, `${r.name}: a non-self permission names its DENIED audit action`);
+  }
   for (const r of protectedRoutes) {
     const res = await get(undefined, r.path, app, r.method);
     assert.equal(res.status, 401, `${r.method} ${r.path} (${r.name})`);

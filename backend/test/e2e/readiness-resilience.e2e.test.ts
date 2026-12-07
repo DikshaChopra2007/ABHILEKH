@@ -99,7 +99,7 @@ test('B-RES-05 startup grace never fakes readiness: during grace an unreachable 
   } finally { await s.close(); }
 });
 
-test('B-RES-06 repeated readiness requests against the real stack: all 200, no retries needed when warm', async () => {
+test('B-RES-06 repeated readiness requests against the test stack: all 200, no retries needed when warm', async () => {
   const s = await startApp(testConfig({ HEALTH_STARTUP_GRACE_MS: '0' }));
   try {
     const health = s.app.get(HealthService);

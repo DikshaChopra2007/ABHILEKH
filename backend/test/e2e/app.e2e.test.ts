@@ -38,7 +38,7 @@ test('B-E2E-02 X-Request-Id: a valid UUID is echoed; anything else is replaced',
   assert.match(replaced ?? '', UUID);
 });
 
-test('B-E2E-03 GET /api/v1/health/ready → 200 with PostgreSQL, object store, Keycloak JWKS and ClamAV all reachable', async () => {
+test('B-E2E-03 GET /api/v1/health/ready → 200 on the test stack (test PostgreSQL, test Keycloak JWKS, S3 and clamd stubs)', async () => {
   const r = await waitReady(s.url('/api/v1/health/ready'));
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { status: 'ok' }, 'minimal output: no per-dependency detail');

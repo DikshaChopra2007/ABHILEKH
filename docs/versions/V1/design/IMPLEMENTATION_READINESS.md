@@ -77,7 +77,7 @@ ABHILEKH V1 is a **NestJS modular monolith** behind a **Next.js BFF**:
 | Upload parsing | busboy (streaming) | Library only |
 | Token validation | `jose` | Library only |
 | File type detection | `file-type` + custom ZIP/CFB checks | Library only |
-| Testing | Jest, Supertest; object-store conformance suite (T-STORE) | Approved |
+| Testing | Jest, Supertest; object-store conformance suite (T-STORE) | Approved. **B-06 accepted deviation (2026-12-07):** the backend uses `node:test` (Supertest allowed under it); no Jest migration in Phase 6 |
 | Containers | Docker, Docker Compose, pinned tags + digests | Approved direction |
 
 ## 3. Document inventory and revision log
@@ -180,6 +180,24 @@ Entity relationships were rechecked after the grant-table changes. Every FK uses
 | Q-16 | Initial credential setup:<ul><li>**Development:** an administrator sets a temporary password, and the user must change it at first sign-in (`UPDATE_PASSWORD`).</li><li>**Production:** a secure, expiring Keycloak password-setup email ("execute actions", `UPDATE_PASSWORD`). This depends on SMTP configuration.</li></ul>ABHILEKH never stores or sees passwords | AZ §3; `backend/README.md` (users CLI); PROJECT_STATUS §8 (BL-P5-12) |
 | Q-27 | Keycloak self-service:<ul><li>Users may manage their **own passwords and one-time codes (OTP)**.</li><li>**Names and email addresses are administrator-managed**; usernames cannot be edited.</li></ul>Implemented in the realm user profile (`infra/keycloak/user-profile.json`) | AZ §2.1; `infra/README.md` |
 
+### 8.1b Resolved (product owner, 2026-12-06 and 2026-12-07, Phase 6 design; recorded in M0)
+
+Full wording, effects and the remaining decisions: [PHASE_6_FINAL_DESIGN_PROPOSAL.md](PHASE_6_FINAL_DESIGN_PROPOSAL.md) §0–§0e and §14.
+
+| ID | Decision | Recorded in |
+|---|---|---|
+| **Q-15** | **Only users holding the platform-level `AUDITOR` role may read audit records. Super Admins and Department Admins get no automatic audit-reading permission.** The audit-reading API is Phase 9; Phase 6 defines the role and `audit:read`. Clarification (2026-12-07): BL-P5-01 may read audit records internally for identity re-sync, granting no user audit reading | AZ §5, §6.1, §12; AS §2.6, §2.6a; API §14; TRACEABILITY AUD-008 |
+| **Q-17 / D-4** | Multiple simultaneous ACTIVE department memberships per user are allowed; a role in one department never grants anything in another | AZ §5, §2.4; DB §4.5 |
+| D-1, D-2b, D-3, D-5, D-5a, D-6, D-8, D-8a, D-10, D-11, D-13 (with conditions), D-14, D-15, D-16, D-17, D-18, D-19 (scope condition), D-20 | Phase 6 administrative matrix and its amendments, department and membership model, history table, deactivation cascade, primary department | AZ §3, §6; DB §4.2–§4.7, §4.5a; API §3, §4, §6 |
+| D-7 (D-7a, D-7b, D-7c), D-12, D-12a, D-12b, P-14 | CLI-only Super Admin bootstrap; Phase 5 backlog allocation; `sid` required; retry identity matching; DA account-wide actions | AZ §2.3, §3, §6.4; BE §9; API §1.2, §4 |
+| R-1…R-12, R-11a | Remaining Phase 6 design rules (scope, P-12, P-13, P-15, department deactivation effects, permission catalogue, anti-escalation rules 1–4, 8, 9, 15) | AZ §6.1, §6.2, §6.5; AS §2.8 |
+| D-9 | MFA synchronisation **deferred** to the separate security milestone SEC-MFA | AZ §2.1; TRACEABILITY AUTH-009 |
+| D-21, R-13 | **Deferred:** PENDING_PROVISIONING users can't be deactivated, and their memberships and roles can't be ended or revoked (409 `NOT_ACTIVE`) | AZ §6.2 rule 14; API §4, §6 |
+| M0b | Final schema and migration design, revision 2, with guards G-1…G-3 | DB status, §4.4–§4.7, §5 |
+| Test isolation | Option B isolated test stack, design revision 2 | TS §2; PHASE_6_TEST_ISOLATION_DESIGN.md |
+| **C13-12** | **Phase 6 implementation plan approved (2026-12-07)**, with boundaries: milestones M0–M8 in order with a review stop after each and at the M1 Part A/B boundary; isolated test environment only; no development-database change without separate approval; no deletion of data or volumes; approval before each test-stack start, reset or stop; no commit or push without explicit approval | Proposal §0e, §12 |
+| **B-06** | **Accepted deviation:** `node:test` remains the backend test runner; Supertest allowed under it; no Jest migration in Phase 6 | TS header; BE header |
+
 ### 8.2 Open
 
 **Blocker** = must be decided before the affected phase starts.
@@ -193,7 +211,6 @@ Entity relationships were rechecked after the grant-table changes. Every FK uses
 | Q-08 | High | Include ClamAV scanning? | **Approved and implemented**: required in CI, staging and production; fail closed; macro flagging; freshness thresholds | — |
 | Q-09 | High | Preview scope | PDF, JPEG, PNG inline only | P8 |
 | Q-10 | High | Frontend token handling | Next.js BFF, tokens server-side | Frontend |
-| Q-15 | High | Audit read access | AUDITOR only | P9 |
 | Q-18 | High | Object Lock mode and retention | GOVERNANCE; retention by records policy | P3 |
 | **Q-30** | Medium | Who may revoke court grants ("authorized investigators")? | LEAD_INVESTIGATOR and INVESTIGATOR revoke; only LEAD creates | P8 |
 | **Q-31** | Medium | Maximum grant duration and renewal | ≤ 90 days (`GRANT_MAX_DAYS`), minimum lead time 1 h; renewal = new grant after the old one ends; no extension endpoint | P8 |
@@ -204,7 +221,6 @@ Entity relationships were rechecked after the grant-table changes. Every FK uses
 | Q-12 | Medium | Case reference format | `<DEPTCODE>-<YYYY>-<NNNNNN>` | P7 |
 | Q-13 | Medium | Case categories and priorities | Product owner to provide list | P7 seed |
 | Q-14 | Medium | Duplicate files | Warn, same-case | P8 |
-| Q-17 | Medium | Multiple department memberships | Allow | P6 |
 | Q-21 | Medium | Document deletion | None in V1 | P8 |
 | Q-23 | Medium | No Redis/BullMQ in V1 | Confirm | P3 |
 | Q-25 | Medium | Backup RPO/RTO | Set by operations | P10 |
@@ -223,7 +239,7 @@ Each is labelled [ASSUMPTION] where it appears:
 - Token lifetimes: access 5 min, SSO idle 30 min, max 10 h.
 - Brute-force lockout after 5 failures.
 - Keycloak event retention 90 days.
-- MFA mandatory for SUPER_ADMIN, DEPARTMENT_ADMIN and AUDITOR.
+- MFA mandatory for SUPER_ADMIN, DEPARTMENT_ADMIN and AUDITOR (implementation deferred to the separate security milestone SEC-MFA, D-9; until then sign-in is password-only, including for the initial Super Admin).
 - Rate-limit values (AUDIT_AND_SECURITY_DESIGN §9).
 - Upload request timeout 15 min; concurrency limits 2 per user and 8 globally.
 - Audit query window ≤ 93 days per request.
@@ -288,7 +304,8 @@ Each is labelled [ASSUMPTION] where it appears:
 **Overall: NOT READY.**
 
 - **Remaining blocker:** the **Q-06 provider approval**, which affects Phase 8 only. The evaluation is complete (revision 3).
-- **High items to settle before the phases they affect:** Q-33, Q-26, Q-07, Q-08, Q-09, Q-15, Q-16, Q-18 (and Q-10 before the frontend).
+- **High items to settle before the phases they affect:** Q-33, Q-26, Q-07, Q-08, Q-09, Q-16, Q-18 (and Q-10 before the frontend). (Q-15 resolved 2026-12-06, §8.1b.)
+- **Update 2026-12-07 (Phase 6, M0):** Q-15 and Q-17 are resolved (§8.1b), and the Phase 6 implementation plan (C13-12) is approved. Phase 6 proceeds one milestone at a time; Q-06 still affects Phase 8 only.
 - **Medium items from the approved decisions:** Q-30, Q-31, Q-32, Q-34, Q-35. Each has a proposed answer that the design already implements; a different answer needs only local edits.
 
 Implementation begins only after the product owner approves this revised design and Q-06 is closed (or the partial start in §10 is explicitly approved).

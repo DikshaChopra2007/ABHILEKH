@@ -3,5 +3,5 @@
 export { createPrismaClient, createAppPrismaClient } from './db.ts';
 export { databaseUrl } from './urls.ts';
 export type { DbRole } from './urls.ts';
-export { PrismaClient, Prisma, UserStatus, ActorType, AuditOutcome } from './generated/prisma/client.ts';
-export type { User, AuthSession, AuditEvent } from './generated/prisma/client.ts';
+export { PrismaClient, Prisma, UserStatus, ActorType, AuditOutcome, DepartmentStatus, MembershipStatus, RoleScope, MembershipEventType } from './generated/prisma/client.ts';
+export type { User, AuthSession, AuditEvent, Department, DepartmentMembership, Role, UserRoleAssignment, DepartmentMembershipHistory } from './generated/prisma/client.ts';

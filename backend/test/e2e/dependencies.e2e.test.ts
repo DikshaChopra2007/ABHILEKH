@@ -19,7 +19,7 @@ test('B-DEP-01 the backend connects to PostgreSQL as abhilekh_app (not the owner
       SELECT current_user AS who, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser, current_database() AS db`;
     assert.equal(row.who, 'abhilekh_app');
     assert.equal(row.superuser, false);
-    assert.equal(row.db, 'abhilekh');
+    assert.equal(row.db, 'abhilekh_phase6_migration_test', 'the isolated test database (test stack), never the development database');
     // The baseline audit table is readable by the runtime role, and protected (T-DB suite covers the full matrix).
     const [priv] = await prisma.client.$queryRaw<Array<{ del: boolean }>>`SELECT has_table_privilege('audit_events', 'DELETE') AS del`;
     assert.equal(priv.del, false);

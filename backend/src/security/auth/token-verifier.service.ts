@@ -38,8 +38,8 @@ const BEARER = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
 
 export interface VerifiedToken {
   subject: string;
-  /** Keycloak session id (`sid`), when the token carries one. */
-  sessionId?: string;
+  /** Keycloak session id (`sid`). Required since Phase 6 (D-12a): a token without it is refused. */
+  sessionId: string;
   /** For logs and audit only; never used for identity mapping (AUTHORIZATION_DESIGN §2.4). */
   preferredUsername?: string;
   expiresAt: number;
@@ -82,7 +82,10 @@ export class TokenVerifier {
     if (typeof payload.azp !== 'string' || !oidc.allowedAzp.includes(payload.azp)) throw new AuthenticationError('AUTH_TOKEN_INVALID', 'azp');
     const sub = payload.sub;
     if (typeof sub !== 'string' || sub.length === 0 || sub.length > 255) throw new AuthenticationError('AUTH_TOKEN_INVALID', 'sub');
-    const sid = typeof payload.sid === 'string' && payload.sid.length > 0 && payload.sid.length <= 255 ? payload.sid : undefined;
+    // D-12a (approved 2026-12-07): every access token must carry a session id, so logout and
+    // deactivation can always be enforced through auth_sessions. Phase 5 accepted tokens without it.
+    const sid = payload.sid;
+    if (typeof sid !== 'string' || sid.length === 0 || sid.length > 255) throw new AuthenticationError('AUTH_TOKEN_INVALID', 'sid');
     const pu = typeof payload.preferred_username === 'string' ? payload.preferred_username.slice(0, 64) : undefined;
     return { subject: sub, sessionId: sid, preferredUsername: pu, expiresAt: payload.exp! };
   }

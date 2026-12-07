@@ -2,9 +2,12 @@
 .env
 .env.*
 !.env.example
+# Phase 6 isolated test stack: the template is tracked, .env.test is not.
+!.env.test.example
 **/.env
 **/.env.*
 !**/.env.example
+!**/.env.test.example
 
 # Node.js / build output (backend and frontend, later phases)
 node_modules/

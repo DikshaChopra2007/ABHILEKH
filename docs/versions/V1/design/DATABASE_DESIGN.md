@@ -8,11 +8,13 @@
   - the `users_subject_immutable` trigger;
   - the SELECT/INSERT/UPDATE-only grants to `abhilekh_app`.
 - `users.primary_department_id` and its index are not part of this approval. They arrive with `departments` in Phase 6.
+- **§4.4–§4.7, the new §4.5a `department_membership_history` and `users.primary_department_id` (Phase 6): conceptual model APPROVED WITH CONDITIONS on 2026-12-06 (D-13 conditions C13-1…C13-12, D-14), and final column-level design APPROVED on 2026-12-07 as [PHASE_6_M0B_SCHEMA_DESIGN.md](PHASE_6_M0B_SCHEMA_DESIGN.md) revision 2 (M0b), including guards G-1, G-2 and G-3.** Where this document and M0b differ in column detail, **M0b governs**. Recorded here in milestone M0 (2026-12-07). Not yet written to `schema.prisma`; the migration is built in milestone M1 and tested only on the isolated Phase 6 test server; the development database is migrated only with the product owner's separate approval.
 - Every other section stays PROPOSED until it is approved.
 **Implementation status (2026-12-04, Q-28):**
 - Prisma 7.10.1 is configured in `database/`.
 - Only the infrastructure baseline migration exists: `audit_events` (§4.17) with its triggers and grants. It is verified by the T-DB suite.
 - **Phase 5 (2026-12-05):** migration `20261205000000_users_and_sessions` adds `users` (§4.2, without `primary_department_id`, which needs `departments`) and `auth_sessions` (§4.3), with the CHECKs, the trigger `users_subject_immutable` (I-2) and SELECT/INSERT/UPDATE-only grants. Verified by T-DB-13…17. Applied on the product owner's instruction to start Phase 5. The schema was approved in the Phase 5 review (2026-12-05).
+- **Phase 6 (approved, not yet implemented):** migration `…_departments_and_roles` (M0b §10): 4 enums, `departments`, `department_memberships`, `roles` (seeded), `user_role_assignments`, `department_membership_history`, `users.primary_department_id`.
 - All other tables wait for their phases.
 **DBMS:** PostgreSQL 17 (exact patch pinned in INFRASTRUCTURE_DESIGN §2). Version 15 or later is required for `UNIQUE NULLS NOT DISTINCT`.
 **Toolkit:** Prisma ORM and Prisma Migrate (see §6 for what Prisma cannot express).
@@ -47,6 +49,7 @@
 | 4 | `department_memberships` | Organization | Mandatory |
 | 5 | `roles` | Authorization | Mandatory (seeded reference data) |
 | 6 | `user_role_assignments` | Authorization | Mandatory |
+| 6a | `department_membership_history` | Organization (append-only history) | Mandatory (D-6, approved 2026-12-06; §4.5a) |
 | 7 | `case_categories` | Reference data | Mandatory (seed values: Q-13) |
 | 8 | `cases` | Case management | Mandatory |
 | 9 | `case_reference_sequences` | Case management | Mandatory |
@@ -190,6 +193,8 @@ erDiagram
 
 `AUDIT_EVENTS` deliberately has **no foreign keys** (§4.17).
 
+**Phase 6 additions not drawn above (M0b §2):** `DEPARTMENT_MEMBERSHIP_HISTORY` (§4.5a) references `DEPARTMENT_MEMBERSHIPS` (`membership_id`), `USER_ROLE_ASSIGNMENTS` (`role_assignment_id`, role events) and `USERS` (`actor_user_id`). `USERS.primary_department_id` references the user's **own** membership through the composite FK `(id, primary_department_id)` → `department_memberships(user_id, department_id)` (D-14), not `departments` directly.
+
 ## 4. Entity specifications
 
 Notation: **PK** primary key, **FK** foreign key (always `ON DELETE RESTRICT`), **UQ** unique, **NN** NOT NULL, **CK** check constraint, **IX** index. A partial index is written `WHERE ...`.
@@ -202,6 +207,7 @@ Notation: **PK** primary key, **FK** foreign key (always `ON DELETE RESTRICT`), 
 | `department_status` | `ACTIVE`, `INACTIVE` |
 | `membership_status` | `ACTIVE`, `ENDED` |
 | `role_scope` | `PLATFORM`, `DEPARTMENT` |
+| `membership_event_type` | `MEMBERSHIP_CREATED`, `MEMBERSHIP_REINSTATED`, `MEMBERSHIP_ENDED`, `ROLE_GRANTED`, `ROLE_REVOKED` (Phase 6, D-6; M0b) |
 | `case_status` | `NEW`, `UNDER_INVESTIGATION`, `UNDER_REVIEW`, `PENDING`, `CLOSED` (PRD Module 1) |
 | `case_priority` | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` — **[ASSUMPTION] Q-13**. Declaration order is the sort order |
 | `case_role` | `LEAD_INVESTIGATOR`, `INVESTIGATOR`, `CONTRIBUTOR`, `REVIEWER`, `RESTRICTED_VIEWER` (court users; Q-03 approved) |
@@ -210,7 +216,7 @@ Notation: **PK** primary key, **FK** foreign key (always `ON DELETE RESTRICT`), 
 | `actor_type` | `USER`, `SYSTEM`, `ANONYMOUS` |
 | `audit_outcome` | `SUCCESS`, `FAILURE`, `DENIED` |
 
-### 4.2 `users` — APPROVED 2026-12-05 (except `primary_department_id`)
+### 4.2 `users` — APPROVED 2026-12-05; `primary_department_id` APPROVED 2026-12-06/07 (D-14, M0b)
 
 **Purpose:** the application profile of a person, linked one-to-one to a Keycloak identity. It is authoritative for application status, which AUTH-007 depends on.
 
@@ -223,7 +229,7 @@ Notation: **PK** primary key, **FK** foreign key (always `ON DELETE RESTRICT`), 
 | full_name | varchar(200) | NN | — | CK `length(btrim(full_name)) > 0` |
 | designation | varchar(120) | NULL | — | Rank or post (AUTH-008) |
 | service_number | varchar(64) | NULL | — | UQ. Employee or badge number [ASSUMPTION, optional] |
-| primary_department_id | uuid | NULL | — | FK → departments. App rule: must be an ACTIVE membership of the user. Cleared when that membership ends |
+| primary_department_id | uuid | NULL | — | **Optional default or display preference only (D-14). Never used for authorization and never restricts memberships.** Composite FK `(id, primary_department_id)` → `department_memberships(user_id, department_id)`, so it can only name one of the user's **own** memberships; guard **G-1** (deferred constraint trigger) requires that membership to be **ACTIVE** at commit. Cleared when that membership ends and on account deactivation (D-15). Changeable to another ACTIVE membership after validation: by the user through `PATCH /me`, by a Super Admin through `PATCH /users/{id}`; never by a Department Admin for another user (D-20) |
 | status | user_status | NN | 'PENDING_PROVISIONING' | CK `status <> 'ACTIVE' OR keycloak_subject IS NOT NULL` |
 | status_reason | varchar(500) | NULL | — | Required by the API for deactivation |
 | status_changed_at | timestamptz(3) | NULL | — | |
@@ -265,18 +271,22 @@ IX: `(user_id, first_seen_at DESC)`.
 | name | varchar(200) | NN | — | UQ index on `lower(name)` |
 | description | varchar(2000) | NULL | — | |
 | status | department_status | NN | 'ACTIVE' | |
+| status_reason | varchar(500) | NULL | — | The deactivate and reactivate APIs take a reason (Phase 6, M0b). CK `status = 'ACTIVE' OR status_reason IS NOT NULL` |
 | status_changed_at | timestamptz(3) | NULL | — | |
 | status_changed_by | uuid | NULL | — | FK → users |
 | created_by | uuid | NULL | — | FK → users |
 | created_at / updated_at | timestamptz(3) | NN | now() | |
-| row_version | integer | NN | 1 | |
+| row_version | integer | NN | 1 | CK `row_version >= 1` |
 
-**Deletion / DEPT-006:** never deleted. Rules when `INACTIVE`:
+Also (M0b §5.1, §6): CK `name` not blank; UQ index on `lower(name)`; IX `(status)`; trigger `departments_code_immutable`; column-level UPDATE grant to `abhilekh_app` (not `code`, `id`, `created_*`).
 
-- No new cases can be created in it.
-- No new memberships or role assignments can be added to it.
-- Its department-scoped roles stop granting **administrative** capabilities.
-- Existing cases, documents and case memberships stay intact and readable by their members.
+**Deletion / DEPT-006:** never deleted. Rules when `INACTIVE` (D-17, D-3, approved; R-5, approved 2026-12-07):
+
+- No new cases can be created in it (Phase 7).
+- No new memberships or role assignments can be added to it: **409 `DEPARTMENT_INACTIVE`** (D-17), backed by guard **G-3**.
+- Existing memberships and role-assignment rows are kept unchanged (not ended, not revoked), so reactivation restores the department as it was.
+- Its department-scoped roles stop granting **administrative** capabilities immediately, and grant no Phase 6 permission.
+- Existing individually authorized case members keep **read-only** access to their existing cases; nothing new happens through the inactive department; no department-wide case access (D-3, from Phase 7).
 
 Organizational hierarchy (`parent_id`) is **not** in V1 ([FUTURE V2 ABAC]). It can be added later as a nullable column.
 
@@ -290,16 +300,39 @@ Organizational hierarchy (`parent_id`) is **not** in V1 ([FUTURE V2 ABAC]). It c
 | user_id | uuid | NN | — | FK → users |
 | department_id | uuid | NN | — | FK → departments |
 | status | membership_status | NN | 'ACTIVE' | |
-| started_at | timestamptz(3) | NN | now() | Reset when reactivated |
+| started_at | timestamptz(3) | NN | now() | Reset when reinstated (D-5a) |
 | added_by | uuid | NULL | — | FK → users |
 | ended_at | timestamptz(3) | NULL | — | CK `(status = 'ENDED') = (ended_at IS NOT NULL)` |
 | ended_by | uuid | NULL | — | FK → users |
-| end_reason | varchar(500) | NULL | — | |
+| end_reason | varchar(500) | NULL | — | **Mandatory** when ended (D-8): CK `(ended_at IS NULL) = (end_reason IS NULL)`, not blank |
+| end_cause | varchar(32) | NULL | — | `MANUAL` or `USER_DEACTIVATED` (D-15); present exactly when ended (CK) |
+| created_at | timestamptz(3) | NN | now() | The first-ever join, which `started_at` loses on reinstatement |
 | updated_at | timestamptz(3) | NN | now() | |
 
-UQ `(user_id, department_id)`. This is also the target of the composite FK from `user_role_assignments`. IX `(department_id, status)`, `(user_id, status)`.
-**Decision:** one row per user–department pair. Rejoining reactivates the row, and the full history of joining and leaving lives in `audit_events`. Trade-off: the table holds no history, but in return the composite FK in §4.7 stays simple. Whether a user may have more than one ACTIVE membership is Q-17. The schema allows it.
-**Integrity rule (application, same transaction):** ending a membership revokes every active department-scoped role assignment of that user in that department, and clears `users.primary_department_id` if it pointed there. Active `case_members` rows are **not** removed automatically. Instead, the user loses case access at evaluation time (AUTHORIZATION_DESIGN §6.3), and Department Admins get a list of affected cases.
+UQ `(user_id, department_id)`. This is also the target of the composite FKs from `user_role_assignments` and `users`. IX `(department_id, status)` (the unique index already leads with `user_id`, M0b §6). Trigger `department_memberships_identity_immutable`: `user_id`, `department_id` and `created_at` never change. Column-level UPDATE grant only on the status and end columns. No DELETE grant.
+**Decision:** one row per user–department pair (current state only). Reinstating an ENDED membership reuses the row (Super Admin only, D-5a). **History is kept in the separate append-only table `department_membership_history` (§4.5a; D-6, approved 2026-12-06)**, plus `audit_events`. **A user may hold several ACTIVE memberships at once (Q-17 / D-4, approved 2026-12-06).**
+**Who creates memberships (D-5, D-5a, R-11a):** provisioning TX1 (a Super Admin, or a Department Admin provisioning a new user into their own department); a Super Admin adding an existing user or reinstating. **No administrative addition for a `PENDING_PROVISIONING` user** (409 `NOT_ACTIVE`, R-11a; application rule); none for a DEACTIVATED user (409 `USER_NOT_ACTIVE`, backed by guard G-2) or in an INACTIVE department (409 `DEPARTMENT_INACTIVE`, backed by G-3).
+**Integrity rule (application, same transaction):** ending a membership (Super Admin or a Department Admin of that department, mandatory reason) revokes every active department-scoped role assignment of that user in that department (cause `MEMBERSHIP_ENDED`), clears `users.primary_department_id` if it pointed there, and writes history and audit rows. It never changes the account status or other memberships (D-8). Account deactivation ends **all** ACTIVE memberships (cause `USER_DEACTIVATED`, D-15). Active `case_members` rows are **not** removed automatically. Instead, the user loses case access at evaluation time (AUTHORIZATION_DESIGN §6.3), and Department Admins get a list of affected cases.
+
+### 4.5a `department_membership_history` (D-6, APPROVED; final design M0b §8)
+
+**Purpose:** the append-only history of every membership lifecycle event and every department-role grant and revocation, written in the same transaction as the change and its audit row. It complements `audit_events`; it doesn't replace it.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| id | bigint | NN | `GENERATED ALWAYS AS IDENTITY`, PK |
+| membership_id | uuid | NN | FK → `department_memberships(id)` |
+| event_type | membership_event_type | NN | `MEMBERSHIP_CREATED`, `MEMBERSHIP_REINSTATED`, `MEMBERSHIP_ENDED`, `ROLE_GRANTED`, `ROLE_REVOKED` |
+| role_assignment_id | uuid | NULL | FK → `user_role_assignments(id)`; required for role events, NULL otherwise (CK) |
+| role_code | varchar(40) | NULL | Copy for readability; must equal the grant's role (trigger) |
+| cause | varchar(32) | NN | `PROVISIONING`, `MANUAL`, `MEMBERSHIP_ENDED`, `USER_DEACTIVATED` (CK) |
+| reason | varchar(500) | NULL | Required for a manual end or revoke (CK) |
+| actor_type | actor_type | NN | `USER` or `SYSTEM` only (CK) |
+| actor_user_id | uuid | NULL | FK → users; NULL exactly when SYSTEM (CK) |
+| request_id | varchar(64) | NULL | Correlates with the audit row |
+| occurred_at | timestamptz(3) | NN | Set by a BEFORE INSERT trigger (database time) |
+
+IX `(membership_id, id)`, `(role_assignment_id)`. A consistency trigger requires a role event's grant to be a department grant of the same user and department as the membership. **Protection:** `abhilekh_app` has SELECT and column-level INSERT only; triggers reject UPDATE, DELETE and TRUNCATE for every role, owner included. **Append-only by grants and triggers, not cryptographically immutable** (AD-09). Platform-role grants and primary-department changes have no history row (audit only). Which operation writes which rows: M0b §8.3.
 
 ### 4.6 `roles`
 
@@ -315,7 +348,8 @@ UQ `(user_id, department_id)`. This is also the target of the composite FK from 
 | created_at | timestamptz(3) | NN | now() | |
 
 UQ `(code, scope)`, the target of the composite FK.
-Seed values: `SUPER_ADMIN` (PLATFORM), `AUDITOR` (PLATFORM, Q-15), `DEPARTMENT_ADMIN`, `INVESTIGATING_OFFICER`, `POLICE_OFFICER`, `FORENSIC_EXPERT`, `PROSECUTOR`, `COURT_AUTHORITY` (all DEPARTMENT).
+Seed values: `SUPER_ADMIN` (PLATFORM), `AUDITOR` (PLATFORM; **Q-15, approved 2026-12-06:** the only role that reads audit records, through `audit:read`; the audit API is Phase 9), `DEPARTMENT_ADMIN`, `INVESTIGATING_OFFICER`, `POLICE_OFFICER`, `FORENSIC_EXPERT`, `PROSECUTOR`, `COURT_AUTHORITY` (all DEPARTMENT).
+**The 8 rows are seeded by the Phase 6 migration itself** (M0b), and `abhilekh_app` has **SELECT only** on `roles`.
 At startup the backend checks that the DB role set equals the code's `Role` enum, and refuses to start if they differ.
 
 ### 4.7 `user_role_assignments`
@@ -333,16 +367,21 @@ At startup the backend checks that the DB role set equals the code's `Role` enum
 | granted_at | timestamptz(3) | NN | now() | |
 | revoked_at | timestamptz(3) | NULL | — | |
 | revoked_by | uuid | NULL | — | FK → users |
-| revoke_reason | varchar(500) | NULL | — | |
+| revoke_reason | varchar(500) | NULL | — | Required, not blank, for a `MANUAL` revocation (CK) |
+| revoke_cause | varchar(32) | NULL | — | `MANUAL`, `MEMBERSHIP_ENDED` or `USER_DEACTIVATED` (CK; D-15) |
 
-Constraints:
+Constraints (final form: M0b §5.4):
 
 - CK `(role_scope = 'PLATFORM' AND department_id IS NULL) OR (role_scope = 'DEPARTMENT' AND department_id IS NOT NULL)`
-- CK `(revoked_at IS NULL) = (revoked_by IS NULL)`
-- Composite FK `(user_id, department_id)` → `department_memberships(user_id, department_id)` (MATCH SIMPLE, so platform rows with NULL department are not checked). A department role cannot exist without a membership row. The application additionally requires that row to be ACTIVE at grant time.
-- Partial UQ `(user_id, role_code, department_id) NULLS NOT DISTINCT WHERE revoked_at IS NULL`: one active grant of a given role per scope.
+- CK `(revoked_at IS NULL) = (revoke_cause IS NULL)`. **This replaces the earlier `(revoked_at IS NULL) = (revoked_by IS NULL)`**, which made SYSTEM revocations (the D-15 and membership-end cascades) impossible. `revoked_by` may be NULL for a SYSTEM revocation and must be NULL on an active row; `revoked_at >= granted_at`.
+- Composite FK `(user_id, department_id)` → `department_memberships(user_id, department_id)` (MATCH SIMPLE, so platform rows with NULL department are not checked). A department role cannot exist without a membership row. Guard **G-3** additionally requires that membership to be ACTIVE and its department ACTIVE at grant time; guard **G-2** rejects any active grant for a DEACTIVATED user.
+- Partial UQ `(user_id, role_code, department_id) NULLS NOT DISTINCT WHERE revoked_at IS NULL`: one active grant of a given role per scope. The same role in two departments is allowed (C13-4).
+- Trigger `user_role_assignments_revoke_once`: the only permitted change is revoking an active grant. A revoked row can't be changed or revived, for any role; a new grant is always a new row (C13-6, D-15).
+- Column-level UPDATE grant only on `revoked_at`, `revoked_by`, `revoke_reason`, `revoke_cause`. No DELETE grant.
 
-IX `(user_id) WHERE revoked_at IS NULL` (actor resolution on every request), `(department_id, role_code) WHERE revoked_at IS NULL`.
+IX `(user_id) WHERE revoked_at IS NULL` (actor resolution on every request), `(department_id, role_code) WHERE revoked_at IS NULL`, `(role_code) WHERE revoked_at IS NULL AND role_scope = 'PLATFORM'` (last-Super-Admin count).
+
+**Application rules (approved 2026-12-07):** no administrative grant to a `PENDING_PROVISIONING` user (409 `NOT_ACTIVE`, R-11a); only provisioning TX1 and Super Admin bootstrap write grants for a PENDING user. Every operation that can reduce the number of active Super Admins (revoking `SUPER_ADMIN`, deactivating a Super Admin) and bootstrap take one transaction-level advisory lock and count active Super Admins under it (409 `LAST_SUPER_ADMIN`; M0b §9.4). Phase 6 write transactions run at READ COMMITTED (M0b §9.5).
 
 ### 4.8 `case_categories` and 4.13 `document_categories`
 
@@ -614,6 +653,12 @@ IX:
 | I-12 | No row is ever hard-deleted by the application | No DELETE grant to `abhilekh_app` |
 | I-13 | Storage key is unique and never reused | Unique `(bucket, key)` + UUID-based keys |
 | I-14 | Every court grant has an expiry; at most one open grant per document and user; a grant ends exactly once | NOT NULL + CHECKs + partial unique |
+| I-15 | The primary department is one of the user's own memberships, and that membership is ACTIVE (D-14) | Composite FK + guard G-1 (deferred constraint trigger) |
+| I-16 | A DEACTIVATED user has no ACTIVE membership, no active role assignment and no primary department (D-15) | Guard G-2 (deferred constraint trigger) + the deactivation transaction |
+| I-17 | A department role grant needs an ACTIVE membership in an ACTIVE department; memberships are created or reinstated only in ACTIVE departments (rule 8, D-17) | Guard G-3 (BEFORE trigger) + application |
+| I-18 | A revoked role assignment is never changed or revived; membership and history identity columns never change | Triggers `user_role_assignments_revoke_once`, `department_memberships_identity_immutable` |
+| I-19 | Membership history is append-only | Grants + triggers rejecting UPDATE, DELETE, TRUNCATE (not cryptographically immutable, AD-09) |
+| I-20 | The last ACTIVE Super Admin can't lose the role or be deactivated | **Application**, serialized by one advisory lock (M0b §9.4). Not a database rule |
 
 ## 6. Prisma mapping notes
 
@@ -657,6 +702,7 @@ Prisma models map one-to-one to the tables above. Prisma cannot express the foll
 | Data | V1 behaviour | Future |
 |---|---|---|
 | Users, departments, memberships, role assignments | Deactivate, end or revoke. Never deleted | — |
+| Membership history | Append-only, kept indefinitely in V1 | V2 tamper evidence |
 | Cases | Archive (CLOSED only) or reopen. Never deleted | V6 retention and disposal policy |
 | Documents | Archive or restore. Never deleted (Q-21) | V6 disposal subject to legal hold |
 | Document versions and objects | Immutable. Evidence objects under Object Lock (Q-18) | V2 anchoring, V6 holds |

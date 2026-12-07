@@ -1,4 +1,8 @@
-// TEST-ONLY helpers for the real development Keycloak (realm abhilekh):
+// TEST-ONLY helpers for the ISOLATED TEST Keycloak (localhost:8081, realm
+// abhilekh-test; PHASE_6_TEST_ISOLATION_DESIGN.md §7). Base URL and realm come
+// from the verified issuer; every admin request is asserted to target only
+// /admin/realms/abhilekh-test/ on the test Keycloak. Formerly: dev realm abhilekh.
+// Helpers:
 // a real browser-style login (Authorization Code + PKCE through the
 // abhilekh-web client, exactly as the BFF will do it) and the few admin
 // operations the tests need on the synthetic users they create.
@@ -6,12 +10,31 @@
 // Passwords are random per test run, held in memory only, never printed.
 // Admin calls use the backend's own service account (manage-users).
 import { createHash, randomBytes } from 'node:crypto';
+import { before } from 'node:test';
 import { loadDevelopmentEnvFile } from '../../src/platform/config/load-env';
+import { assertTestAdminUrl, TEST_ISSUER, TEST_KC_ORIGIN } from './test-environment';
 
 loadDevelopmentEnvFile();
-const port = process.env.KEYCLOAK_PORT ?? '8080';
-export const KC_BASE = `http://localhost:${port}`;
-export const KC_ISSUER = `${KC_BASE}/realms/abhilekh`;
+export const KC_ISSUER = TEST_ISSUER;
+export const KC_BASE = TEST_KC_ORIGIN;
+const KC_REALM = new URL(KC_ISSUER).pathname.split('/').pop()!; // abhilekh-test
+
+// G-8 for Keycloak: before any test in the importing file, the discovery
+// document must report exactly the test issuer, and the realm must be abhilekh-test.
+before(async () => {
+  const disc = (await (await fetch(`${KC_ISSUER}/.well-known/openid-configuration`)).json()) as { issuer?: string };
+  const realm = (await (await fetch(KC_ISSUER)).json()) as { realm?: string };
+  if (disc.issuer !== KC_ISSUER || realm.realm !== 'abhilekh-test') {
+    throw new Error('TEST-STACK PREFLIGHT REFUSED: the Keycloak at localhost:8081 is not the test realm abhilekh-test');
+  }
+});
+
+/** Every Keycloak Admin API URL used by the tests; asserted before each request. */
+export function adminUrl(path: string): string {
+  const url = `${KC_BASE}/admin/realms/${KC_REALM}${path}`;
+  assertTestAdminUrl(url);
+  return url;
+}
 const REDIRECT_URI = process.env.KC_WEB_REDIRECT_URI ?? 'http://localhost:3001/api/auth/callback';
 
 export const randomPassword = () => `T-${randomBytes(18).toString('base64url')}!9a`;
@@ -26,7 +49,7 @@ async function adminToken(): Promise<string> {
 }
 
 async function admin(method: string, path: string, body?: unknown): Promise<Response> {
-  return fetch(`${KC_BASE}/admin/realms/abhilekh${path}`, {
+  return fetch(adminUrl(path), {
     method, headers: { authorization: `Bearer ${await adminToken()}`, ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });

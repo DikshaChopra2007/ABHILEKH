@@ -16,6 +16,13 @@ Versions are pinned exactly in `package.json` / lockfile at Phase 4. The exact p
 - **Readiness resilience (Phase 4 review):** bounded retries for transient dependency failures only, plus a logged startup grace that never reports ready early (`HEALTH_CHECK_RETRIES`, `HEALTH_STARTUP_GRACE_MS`; B-09).
 - **Phase 5 (2026-12-05), authentication and users:** `security/auth` (global `JwtAuthGuard` + `ActorGuard`, `TokenVerifier` with `jose`, `ActorResolver`, `/me`, `/auth/logout`, observed sessions), a minimal `security/audit` writer, `platform/identity-provider` (Keycloak Admin adapter), `modules/users` (`UserProvisioningService`) and an operator CLI. 62 backend tests. Decisions B-13…B-24 in `backend/README.md`. Deviations: the `/users` HTTP API is deferred to Phase 6 (it needs `PermissionGuard`); `@Public` lives in `platform/common/http` so health can use it without a platform → security import.
 - **Not yet built:** `PermissionGuard` and policies (§7, Phase 6), throttling, `TransactionRunner`, the audit query API, the ESLint boundary rules (§3), and all business modules.
+- **Phase 6 (design approved 2026-12-06/07; implementation plan C13-12 approved 2026-12-07; recorded here in M0):** see [PHASE_6_FINAL_DESIGN_PROPOSAL.md](PHASE_6_FINAL_DESIGN_PROPOSAL.md) §9, §11, §12. In short:
+  - new code under `security/authorization/` (permission catalogue with scope types, `PERMISSION_MATRIX`, `CASE_ROLE_MATRIX`, eligibility function, `PermissionGuard`, `@RequirePermission`, `AdminPolicy`, the Super Admin lock helper) and `modules/departments/`; `modules/users/` gains the HTTP API and `RoleAssignmentService`;
+  - `ActorResolver` loads active grants and memberships, plus a read-only set for inactive departments (D-3); `TokenVerifier` rejects tokens without `sid` (**D-12a**); provisioning retry links an existing Keycloak account only on username **and** email match (**D-12b**);
+  - **Super Admin bootstrap is a server-side CLI command only** (`npm run users -- bootstrap-super-admin`, **D-7, D-7a/b/c**), never an HTTP route;
+  - the `mfa-required` group sync is **not** built in Phase 6 (D-9, SEC-MFA);
+  - **tests keep `node:test`** (B-06, accepted deviation; Supertest allowed under it; no Jest migration);
+  - every Phase 6 database and integration test runs on the isolated test stack ([PHASE_6_TEST_ISOLATION_DESIGN.md](PHASE_6_TEST_ISOLATION_DESIGN.md)).
 
 ---
 
@@ -37,10 +44,10 @@ Versions are pinned exactly in `package.json` / lockfile at Phase 4. The exact p
 | `auth` | JWT validation (`JwtAuthGuard`), JWKS client, `ActorResolver`, `ActorGuard`, `/me`, `/auth/logout`, `auth_sessions` handling | guards, `ActorResolver` | guards, `@CurrentActor()` |
 | `authorization` | `PERMISSION_MATRIX`, `PermissionGuard`, `@RequirePermission`, `@Public`, `PolicyService` (`AdminPolicy`, `CasePolicy`, `DocumentPolicy`), `AuthorizedQueryBuilder`, eligibility evaluation | as listed | policies, decorators |
 | `audit` | `AuditService.record(tx, event)` (inside a transaction), `recordOutsideTransaction(event)`, metadata sanitizer, `AuditQueryService` + `AuditController` | `AuditService` | `AuditService` |
-| `identity-provider` | Keycloak Admin REST adapter: create user, find by attribute, enable/disable, logout sessions, execute-actions email, `mfa-required` group sync. Token caching for the service account | `KeycloakAdminClient` (interface `IdentityProviderPort`) | port |
+| `identity-provider` | Keycloak Admin REST adapter: create user, find by attribute, enable/disable, logout sessions, execute-actions email, identity re-sync (BL-P5-01). (`mfa-required` group sync: SEC-MFA, D-9, not Phase 6.) Token caching for the service account | `KeycloakAdminClient` (interface `IdentityProviderPort`) | port |
 | `storage` | S3 adapter (AWS SDK v3): streaming multipart upload to staging, server-side copy to evidence, get object stream, head, delete-from-staging. Bucket names from config | `ObjectStorageService` (interface `ObjectStoragePort`) | port |
 | `malware-scan` | `MalwareScannerPort`: `ClamAvScanner` (clamd INSTREAM over TCP) or `DisabledScanner`, selected by config (Q-08) | scanner | port |
-| `reference-data` | Roles (read), case categories, document categories (CRUD-lite, no delete) | services + controllers | `CategoryLookupService` |
+| `reference-data` | Roles (read, Phase 6), case categories (Phase 7), document categories (Phase 8) (CRUD-lite, no delete; D-16) | services + controllers | `CategoryLookupService` |
 | `users` | Provisioning, profile management, activation and deactivation, role assignment and revocation | `UsersService`, `UserProvisioningService`, `RoleAssignmentService` | lookups |
 | `departments` | Department CRUD-lite, deactivation, memberships | `DepartmentsService`, `MembershipsService` | `DepartmentLookupService` |
 | `cases` | Case CRUD-lite, reference generation, status machine, archive and reopen, members and lead, case history, eligible-member search | `CasesService`, `CaseMembersService`, `CaseReferenceService`, `CaseHistoryService`, `CaseAccessService` | `CaseAccessService`, `CaseHistoryService.append(tx, …)` |
@@ -61,7 +68,7 @@ The allowed imports are shown in SYSTEM_ARCHITECTURE §4. They are enforced by `
 
 ```text
 backend/
-├── package.json · tsconfig.json (strict) · nest-cli.json · .eslintrc · jest.config.ts
+├── package.json · tsconfig.json (strict) · nest-cli.json · .eslintrc   # tests: node:test (B-06, accepted deviation; no jest.config.ts)
 ├── .env.example                      # no secrets
 ├── prisma/
 │   ├── schema.prisma                 # Phase 2 output (after approval)
@@ -70,7 +77,7 @@ backend/
 │       ├── reference.seed.ts         # roles, categories — all environments, idempotent
 │       └── dev.seed.ts               # synthetic demo data — development only
 ├── scripts/
-│   ├── bootstrap-super-admin.ts      # one-time CLI
+│   ├── bootstrap-super-admin.ts      # superseded: bootstrap is the Users CLI command `bootstrap-super-admin` (D-7)
 │   └── storage-reconcile.ts          # orphan report (DOCUMENT_STORAGE_DESIGN §8)
 ├── src/
 │   ├── main.ts                       # bootstrap, security middleware, Swagger (non-prod or protected)
@@ -148,7 +155,9 @@ Order of global guards (registered as `APP_GUARD` in this order):
 1. `ThrottlerGuard`: rate limits (AUDIT_AND_SECURITY_DESIGN §9).
 2. `JwtAuthGuard`: skipped for `@Public()`. Validates the token (AUTHORIZATION_DESIGN §2.3) and puts claims on the request.
 3. `ActorGuard`: resolves the actor (AUTHORIZATION_DESIGN §2.4). Rejects missing or inactive users. Rejects ended sessions. Touches `last_seen_at` / `auth_sessions` (throttled, so not every request writes).
-4. `PermissionGuard`: requires `@RequirePermission` metadata (deny if absent) and runs the role-layer check.
+4. `PermissionGuard`: requires `@RequirePermission` metadata (deny if absent, P-12) and runs the role-layer check. When the route names a department, it also checks the permission in **that** department (P-13); otherwise `AdminPolicy` does so after loading the target (Phase 6).
+
+`ActorGuard` admits only ACTIVE users, so `PENDING_PROVISIONING` and DEACTIVATED users never reach a Phase 6 route.
 
 Resource checks are done in services through `PolicyService` (§5). Decorators: `@Public()`, `@RequirePermission(Permission.CaseUpdate)`, `@CurrentActor()`.
 
@@ -172,14 +181,17 @@ Resource checks are done in services through `PolicyService` (§5). Decorators: 
 | Upload new document (DB part) | Lock the case with `SELECT … FOR UPDATE` → re-check policy and writability against the **locked** row → increment `document_counter` → insert document → insert version → history → audit | Case row lock (exclusive, held for milliseconds). `FOR SHARE` followed by an update is deliberately **not** used: two concurrent uploads would deadlock when upgrading the lock | Storage work happens **before** the transaction (DOCUMENT_STORAGE_DESIGN §4). Serializes against archive and close transitions, which lock the same row |
 | New version (DB part) | Lock document `FOR UPDATE` → check `latest_version_number == expectedCurrentVersionNumber` (else 409 `VERSION_CONFLICT`) → insert version N+1 → update document current/latest → history → audit | Pessimistic | Never overwrites. Rejects stale clients |
 | Archive or restore document | Lock document → state check → update → history → audit | Pessimistic | |
-| Role assignment or revoke | Lock target user row → anti-escalation checks (last-super-admin check counts under lock) → insert/close → audit | Pessimistic | |
-| End membership | Lock membership → end → revoke department roles in that department → clear primary department → audit | Pessimistic | |
-| Provision user | TX1 (pending + memberships + roles + audit) → Keycloak call → TX2 (subject + ACTIVE + audit) | — | Saga with idempotent retry (AUTHORIZATION_DESIGN §3) |
-| Deactivate user | TX (status + end sessions + audit) → Keycloak disable/logout (retry 3×, then log an error and expose a `idpSyncPending` flag) | Lock user row | DB is authoritative |
+| Role assignment or revoke | **Revoking `SUPER_ADMIN`: `pg_advisory_xact_lock(SUPER_ADMIN_LOCK_KEY)` as the first statement**, then lock target user row → status checks (DEACTIVATED → 409 `USER_NOT_ACTIVE`; `PENDING_PROVISIONING` → 409 `NOT_ACTIVE`, R-11a / D-21) → anti-escalation checks (last-SA count under the advisory lock) → insert/close → history (department roles) → audit | Advisory lock (SA-reducing operations) + pessimistic | **Row locks alone are not enough:** two SAs revoking each other each lock a different row and both count two (PHASE_6_M0B_SCHEMA_DESIGN §9.4) |
+| End membership | Lock membership → (PENDING target → 409 `NOT_ACTIVE`) → end (mandatory reason) → revoke department roles in that department → clear primary department → history → audit | Pessimistic | Never changes account status or other memberships (D-8) |
+| Provision user | TX1 (pending + membership + roles + history + audit) → Keycloak call → TX2 (subject + ACTIVE + audit) | — | Saga with idempotent retry (AUTHORIZATION_DESIGN §3); retry links only on username **and** email match (D-12b). TX1 is one of the two narrow writers of memberships and grants for a PENDING user (R-11a) |
+| Deactivate user (SA only, D-8) | **Advisory lock first**, then lock user row → last-SA check → TX (status + end sessions + **end every ACTIVE membership + revoke every active grant (`USER_DEACTIVATED`) + clear primary department + history** + audit) → Keycloak disable/logout (retry 3×, then log an error and expose a `idpSyncPending` flag) | Advisory lock + user row lock | D-15; guard G-2 makes the cascade all-or-nothing at commit. PENDING user → 409 `NOT_ACTIVE` (D-21 deferred). Reactivation (SA only) writes status only |
+| Super Admin bootstrap (CLI, D-7) | Advisory lock first → refuse if an ACTIVE or PENDING_PROVISIONING SA exists, or the username or email exists → insert new PENDING user + `SUPER_ADMIN` grant (`granted_by` NULL) + audit → Keycloak → TX2 | Advisory lock | No HTTP route; never handles passwords (PHASE_6_M0B_SCHEMA_DESIGN §16) |
 | Create document grant (Q-03) | Lock case row (writability: case not CLOSED/archived, Q-32) → lock document `FOR UPDATE` → if an open grant for (document, user) has `expires_at <= now()`, set its `expiry_recorded_at` and write `document.grant_expired` (SYSTEM) first → validate grantee is an active `RESTRICTED_VIEWER` member and `expiresAt` within range → insert grant → history → audit `document.grant_create` | Pessimistic + partial unique index | P2002 → 409 `GRANT_ALREADY_ACTIVE` |
 | Revoke document grant | Lock grant row `FOR UPDATE` → reject if already revoked (409 `GRANT_ALREADY_REVOKED`) or expired (409 `GRANT_ALREADY_EXPIRED`) → set `revoked_at`, `revoked_by`, `revoke_reason` → audit `document.grant_revoke` | Pessimistic | Allowed on CLOSED/archived cases (access-reducing, Q-32) |
 | Grant expiry sweep (AD-16) | Per batch (≤ 100): `SELECT … WHERE revoked_at IS NULL AND expiry_recorded_at IS NULL AND expires_at <= now() FOR UPDATE SKIP LOCKED` → set `expiry_recorded_at = now()` → audit `document.grant_expired` (actor SYSTEM) per row | Row locks, `SKIP LOCKED` so multiple instances never double-record | Idempotent. Enforcement never depends on the sweep: access checks use `expires_at > now()` |
 | Remove case member | Lock case row → end `case_members` row → if role was `RESTRICTED_VIEWER`, revoke every open grant of that user in the case (`revoke_reason = 'MEMBER_REMOVED'`) → history → audit (`case.member_remove` + one `document.grant_revoke` per grant) | Pessimistic | Allowed on CLOSED/archived cases (Q-32) |
+
+**One Super Admin lock helper (approved plan, proposal §12.4):** a single helper in `security/authorization` takes the advisory lock and runs the last-SA count; deactivation, SA revocation and bootstrap all use it, and `SUPER_ADMIN_LOCK_KEY` is defined once. **All Phase 6 write transactions run at READ COMMITTED** (M0b §9.5).
 
 Rules: **no network I/O (object store, Keycloak, ClamAV) inside a DB transaction.** Transactions stay short (timeout 5 s). Authorization is **re-checked inside** the final transaction for long-running operations such as uploads (time-of-check/time-of-use protection).
 

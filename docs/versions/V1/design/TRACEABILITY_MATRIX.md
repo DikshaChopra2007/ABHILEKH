@@ -1,6 +1,7 @@
 # ABHILEKH V1 — Requirements Traceability Matrix
 
 **Status:** REVISED 2026-12-03 after approval of Q-01–Q-06 — design-stage traceability. The "Acceptance result" column required by REQUIREMENTS §11 is added during implementation, when tests exist and pass.
+**Phase 6 (M0, 2026-12-07):** rows updated for the approved Phase 6 decisions ([PHASE_6_FINAL_DESIGN_PROPOSAL.md](PHASE_6_FINAL_DESIGN_PROPOSAL.md) §0–§0e): AUTH-004 (D-8, D-8a, D-15), AUTH-008 (D-14, D-20), AUTH-009 (D-9 → SEC-MFA), DEPT-003 and RBAC-008 (membership history, D-6), DEPT-005 (tests split P6/P7), DEPT-006 (D-3, D-17), DOC-009 (D-16), RBAC-006 (rules 1–15), AUD-008 (Q-15). Phase 6 per-milestone tests: proposal §13.2.
 **Source:** every requirement ID in `docs/versions/V1/REQUIREMENTS.md` (99 IDs). None are omitted.
 
 **Phase numbers** refer to `IMPLEMENTATION_PLAN.md`:
@@ -36,12 +37,12 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | AUTH-001 | MUST | Keycloak OIDC, BFF Auth Code + PKCE (AZ §2.1–2.2, SA §6) | — | auth (+ frontend BFF) | all protected routes | PKCE, no implicit or password grant | T-AUTH-01, T-AUTH-13, T-SEC-09, T-E2E-A | P3, P5 |
 | AUTH-002 | MUST | JwtAuthGuard + JWKS (AZ §2.3) | — | auth | all protected routes | Signature, iss, aud, azp, typ, exp checks | T-AUTH-01…05 | P5 |
 | AUTH-003 | MUST | ActorResolver, mapping by `sub` only; provisioning saga (AZ §2.4, §3) | users | auth, users, idp | `POST /users`, `/users/{id}/provisioning/retry`, `/me` | No email-based linking; immutable subject | T-AUTH-07, 08, 12; T-USER-01; T-DB-03 | P5 |
-| AUTH-004 | MUST | Activate and deactivate flow (AZ §3) | users, auth_sessions | users, idp | `POST /users/{id}/deactivate`, `/activate` | DB status authoritative, Keycloak disable + logout | T-AUTH-09, 10 | P5 |
+| AUTH-004 | MUST | Activate and deactivate flow (AZ §3) | users, auth_sessions | users, idp | `POST /users/{id}/deactivate`, `/activate` | DB status authoritative, Keycloak disable + logout. **Phase 6:** SA only (D-8, D-8a); deactivation ends all memberships and revokes all roles, reactivation restores nothing (D-15); PENDING users unchanged (D-21 deferred) | T-AUTH-09, 10; Phase 6 M5, M7 tests (proposal §13.2) | P5 (service, CLI), P6 (HTTP API, D-15 cascade) |
 | AUTH-005 | MUST | Logout endpoint + ended-session rejection + RP-initiated logout (AZ §3) | auth_sessions | auth, idp | `POST /auth/logout` | `sid` denylist via `auth_sessions`; 5-minute access tokens | T-AUTH-11 | P5 |
 | AUTH-006 | MUST | Token validation rules (AZ §2.3) | — | auth | all | alg allow-list, typ check | T-AUTH-02…05, T-SEC-01 | P5 |
 | AUTH-007 | MUST | Per-request actor re-resolution (AZ §2.4, §10) | users | auth | all | No authorization caching | T-AUTH-09, T-FAIL-08 | P5 |
-| AUTH-008 | MUST | Profile fields + memberships (DB §4.2, §4.5) | users, department_memberships, departments | users, auth | `GET /me`, `GET /users/{id}` | — | T-AUTH-01 | P5 |
-| AUTH-009 | SHOULD | Keycloak OTP conditional flow, `mfa-required` group sync (AZ §2.1) | — | idp, users | (role grant triggers group sync) | MFA for admin roles | T-AUTH-13 | P3, P5 |
+| AUTH-008 | MUST | Profile fields + memberships (DB §4.2, §4.5) | users, department_memberships, departments | users, auth | `GET /me`, `GET /users/{id}`, `PATCH /me` (P6) | Primary department is a display default only (D-14); changed by the user or an SA, never by a DA (D-20); DA view limited to own departments (D-18) | T-AUTH-01; M7 D-20 tests | P5, P6 |
+| AUTH-009 | SHOULD | Keycloak OTP conditional flow, `mfa-required` group sync (AZ §2.1) | — | idp, users | (role grant triggers group sync) | MFA for admin roles | T-AUTH-13 | P3 (OTP available); **group sync and conditional flow: separate security milestone SEC-MFA (D-9, approved to defer 2026-12-06), not Phase 6** |
 
 ## 2. Department management
 
@@ -49,10 +50,10 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 |---|---|---|---|---|---|---|---|---|
 | DEPT-001 | MUST | Department admin by SA (AZ §6.1) | departments | departments | `POST /departments` | `department:create` (SA only) | T-DEPT-01, T-AUTHZ-01 | P6 |
 | DEPT-002 | MUST | Update; code immutable (DB §4.4) | departments | departments | `PATCH /departments/{id}` | `department:update`, If-Match | T-DEPT-01 | P6 |
-| DEPT-003 | MUST | Memberships (DB §4.5) | department_memberships, user_role_assignments | departments | `/departments/{id}/memberships` (GET/POST/end) | `department.member:manage` scoped | T-DEPT-02, T-USER-01 | P6 |
+| DEPT-003 | MUST | Memberships (DB §4.5); several ACTIVE memberships per user (D-4); history in `department_membership_history` (DB §4.5a, D-6) | department_memberships, department_membership_history, user_role_assignments | departments | `/departments/{id}/memberships` (GET/POST/end) | `department.member:read` / `:manage` scoped; add-existing and reinstate SA only (D-5, D-5a); mandatory end reason (D-8); PENDING targets 409 (R-11a, D-21) | T-DEPT-02, T-USER-01; M1 history tests | P6 |
 | DEPT-004 | MUST | DEPARTMENT_ADMIN role, department-scoped (AZ §5, §6) | user_role_assignments, roles | authz, users | `/users*`, `/departments/{id}/memberships*` | Scope check D | T-DEPT-03, T-AUTHZ-13 | P6 |
-| DEPT-005 | MUST | Department layer in PolicyService; eligibility (AZ §4, §6.3) | department_memberships, case_members | authz | all admin routes, case member routes | Scoped permissions, SQL predicates | T-DEPT-03, T-AUTHZ-01, 08, 22 | P6 |
-| DEPT-006 | MUST | Deactivation keeps data (DB §4.4, AD-13) | departments, cases | departments | `POST /departments/{id}/deactivate` | No DELETE grant | T-DEPT-04, T-AUTHZ-08 | P6 |
+| DEPT-005 | MUST | Department layer in PolicyService; eligibility (AZ §4, §6.3) | department_memberships, case_members | authz | all admin routes, case member routes | Scoped permissions, SQL predicates; one named department per check (P-13) | P6: T-DEPT-03, T-AUTHZ-01, 08 (admin part), eligibility unit tests (D-11). P7: T-AUTHZ-08 (case part), 22 | P6, P7 |
+| DEPT-006 | MUST | Deactivation keeps data (DB §4.4, AD-13) | departments, cases | departments | `POST /departments/{id}/deactivate` | No DELETE grant; 409 `DEPARTMENT_INACTIVE` (D-17); case members keep read-only access (D-3, from P7) | T-DEPT-04, T-AUTHZ-08 | P6 |
 
 ## 3. Roles and authorization
 
@@ -63,9 +64,9 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | RBAC-003 | MUST | Global guards + PERMISSION_MATRIX (AZ §9) | — | authz | all | Deny by default; token roles ignored | T-UNIT-01, T-AUTHZ-01, 15, 20 | P6 |
 | RBAC-004 | MUST | CasePolicy before returning case data (AZ §7) | case_members, cases | authz, cases | `/cases/{id}*` | 404 for not visible | T-AUTHZ-02, 03, 11 | P7 |
 | RBAC-005 | MUST | DocumentPolicy re-evaluated per operation (AZ §7.3) | case_members, documents, document_versions, document_access_grants | authz, documents | `/documents/{id}/content`, `/versions/{vid}/content` | Version↔document check | T-AUTHZ-04…07, 09, 10, 25, 26, T-GRANT-01…11 | P8 |
-| RBAC-006 | MUST | Anti-escalation rules (AZ §6.2) | user_role_assignments | users, authz | role-assignment endpoints | Self-modification ban, last SA | T-AUTHZ-13, 14 | P6 |
+| RBAC-006 | MUST | Anti-escalation rules (AZ §6.2) | user_role_assignments | users, authz | role-assignment endpoints; bootstrap CLI (D-7) | AZ §6.2 rules 1–15: self-modification ban, DA grants operational roles only, protected administrators, last SA under one advisory lock, P-14, PENDING targets refused (R-11a); bootstrap CLI-only | T-AUTHZ-13, 14; M5–M7 tests (proposal §13.2) | P6 |
 | RBAC-007 | MUST | Deny by default (AZ §4, §9) | — | authz | all | Route-coverage test | T-AUTHZ-01, 07, 20 | P6 |
-| RBAC-008 | MUST | `role.assign` / `role.revoke` audit (AS §2.2) | audit_events | users, audit | role-assignment endpoints | Same-transaction audit | T-USER-02, T-AUD-01 | P6 |
+| RBAC-008 | MUST | `role.assign` / `role.revoke` audit (AS §2.2) | audit_events | users, audit | role-assignment endpoints | Same-transaction audit; department-role changes also written to `department_membership_history` (D-6) | T-USER-02, T-AUD-01; M1 history tests | P6 |
 
 ## 4. Case management
 
@@ -101,7 +102,7 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | DOC-006 | MUST | Evidence bucket in an S3-compatible object store (ST §5, §13). Requirement text names MinIO; amendment pending **Q-33** | document_versions (references only) | storage | upload | Least-privilege object-store policy | T-DOC-01, T-DOC-12, T-STORE-01…12 | P3, P8 |
 | DOC-007 | MUST | Metadata tables (DB §4.14–4.15) | documents, document_versions | documents | upload | — | T-DOC-01 | P8 |
 | DOC-008 | MUST | `uploaded_by`, `uploaded_at`, `created_by` | documents, document_versions | documents | upload | Server-set | T-DOC-01 | P8 |
-| DOC-009 | MUST | `document_categories` (DB §4.8) | document_categories, documents | ref, documents | `/document-categories*`, upload, PATCH | `category:manage` | T-DOC-04 | P6, P8 |
+| DOC-009 | MUST | `document_categories` (DB §4.8) | document_categories, documents | ref, documents | `/document-categories*`, upload, PATCH | `category:manage` | T-DOC-04 | P8 (**not P6:** category management deferred, D-16) |
 | DOC-010 | MUST | Metadata endpoints + policy | documents, document_versions | documents | `GET /documents/{id}`, `/versions*` | DocumentPolicy | T-DOC-05, T-AUTHZ-01 | P8 |
 | DOC-011 | MUST | Inline preview for PDF/JPEG/PNG (ST §9; Q-09) | document_versions | documents | `GET .../content?disposition=inline` | CSP sandbox, nosniff | T-DOC-06, T-SEC-06 | P8 |
 | DOC-012 | MUST | Streamed download (ST §9) | document_versions | documents, storage | `GET .../content?disposition=attachment` | Authorize + audit first | T-DOC-07 | P8 |
@@ -125,7 +126,7 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | AUD-005 | MUST | Content access audit, fail closed (AS §2.7) | audit_events | documents, audit | content routes, `/documents/{id}/access-history` | 503 on audit failure | T-AUD-03, T-E2E-E | P8 |
 | AUD-006 | MUST | Denial and failure logging with flood control (AS §2.4) | audit_events | audit, auth | all | Rate-limited 401 audit | T-AUD-04 | P5–P9 |
 | AUD-007 | MUST | Grants + triggers + no API (AS §2.6) | audit_events | audit, database | none (by design) | No UPDATE/DELETE/TRUNCATE | T-DB-02, 03, T-AUD-05 | P4, P9 |
-| AUD-008 | MUST | AUDITOR-only read; queries audited (Q-15) | audit_events | audit | `GET /audit-events*` | `audit:read` | T-AUTHZ-21, T-AUD-06 | P9 |
+| AUD-008 | MUST | AUDITOR-only read; queries audited (**Q-15, approved 2026-12-06**: SA and DA get no audit reading) | audit_events | audit | `GET /audit-events*` | `audit:read` held by `AUDITOR` only | M2 matrix unit test (P6); T-AUTHZ-21, T-AUD-06 (P9) | P6 (role and permission defined), P9 (API) |
 | AUD-009 | MUST | Metadata allow-list, log redaction (AS §2.5; BE §13) | audit_events | audit, common | — | Sanitizer + pino redaction | T-UNIT-07, T-AUD-07 | P4, P9 |
 
 ## 7. API

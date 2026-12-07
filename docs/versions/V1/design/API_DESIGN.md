@@ -1,6 +1,7 @@
  # ABHILEKH V1 — REST API Design
 
 **Status:** PROPOSED (revised 2026-12-03 for the approved Q-01…Q-04 decisions) — awaiting approval of the revision. Permission names refer to AUTHORIZATION_DESIGN §6–§7. The OpenAPI document generated during implementation must match this contract (API-006).
+**Phase 6 (M0, 2026-12-07):** §1, §3, §4, §5, §6, §14 and §15 are updated to the Phase 6 decisions approved on 2026-12-06 and 2026-12-07 ([PHASE_6_FINAL_DESIGN_PROPOSAL.md](PHASE_6_FINAL_DESIGN_PROPOSAL.md) §0–§0e, §9) and the approved implementation plan (C13-12). Where a Phase 6 route below differs from earlier text, the Phase 6 text governs. Error-code names marked *(proposed name)* are fixed in the milestone report that implements them.
 
 ---
 
@@ -17,7 +18,7 @@
 Every endpoint requires `Authorization: Bearer <access token>` unless it is marked **Public**. There are exactly two Public endpoints: `/health/live` and `/health/ready`.
 Common errors on every authenticated endpoint:
 
-- 401 `AUTH_TOKEN_MISSING` / `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED`
+- 401 `AUTH_TOKEN_MISSING` / `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED`. **A token without a `sid` claim → 401 `AUTH_TOKEN_INVALID`** (D-12a, approved 2026-12-07; Phase 6 milestone M3)
 - 403 `USER_NOT_PROVISIONED` / `USER_NOT_ACTIVE` / `SESSION_ENDED` / `PERMISSION_DENIED`
 - 429 `RATE_LIMITED`
 - 500 `INTERNAL_ERROR`
@@ -64,11 +65,11 @@ These are not repeated per endpoint below.
 | 403 | Authenticated but not permitted on a visible resource |
 | 404 | Resource does not exist **or is not visible to the actor** |
 | 405 | Method deliberately not supported (document deletion) |
-| 409 | State conflict (read-only case, duplicate active membership, version conflict, last super admin) |
+| 409 | State conflict (read-only case, duplicate active membership, version conflict, last super admin, **inactive department `DEPARTMENT_INACTIVE` (everywhere, D-17)**, target user not in the required status `USER_NOT_ACTIVE` / `NOT_ACTIVE`) |
 | 412 / 428 | Optimistic concurrency |
 | 413 | Upload too large |
 | 415 | Unsupported or mismatched file type |
-| 422 | Semantically invalid reference (inactive category, ineligible user) |
+| 422 | Semantically invalid reference (inactive category, ineligible user, not a member) |
 | 429 | Rate or concurrency limit |
 | 503 | Dependency unavailable (DB, storage, scanner, IdP) |
 
@@ -101,6 +102,15 @@ All responses send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` 
   "capabilities": ["case:create@<deptId>", "user:provision@<deptId>"] }
 ```
 
+`memberships` lists the caller's ACTIVE memberships (a user may have several, D-4); `primaryDepartment` is a display default only (D-14) and may be null.
+
+### PATCH `/me` (Phase 6, D-20)
+
+- **Purpose:** the caller changes their own primary department (a display preference).
+- **Permission:** `self:update-preferences` (every ACTIVE user).
+- **Request:** `{ "primaryDepartmentId": "uuid" | null }` only; any other field → 400.
+- **200** the `/me` body. **422 `NOT_A_MEMBER`** unless the value is one of the caller's own ACTIVE memberships. Audited `user.update`. Not a self-modification of roles, status or memberships (AUTHORIZATION_DESIGN §6.2 rule 1).
+
 ### POST `/auth/logout`
 
 - **Purpose:** record the logout, end the observed session and ask Keycloak to end it (AUTH-005).
@@ -115,17 +125,22 @@ Common user response (`UserDto`):
 
 | Method | Route | Purpose | Permission (scope) |
 |---|---|---|---|
-| GET | `/users` | List users | `user:read` — SA all; DA own-department members; AUDITOR identity fields |
-| POST | `/users` | Provision a user (Workflow A) | `user:provision` in `departmentId` |
-| GET | `/users/{userId}` | View user | `user:read` (scoped) |
-| PATCH | `/users/{userId}` | Update profile fields | `user:update` (scoped; §6.2 restrictions) |
-| POST | `/users/{userId}/deactivate` | Deactivate (AUTH-004) | `user:deactivate` |
-| POST | `/users/{userId}/activate` | Reactivate | `user:activate` |
-| POST | `/users/{userId}/provisioning/retry` | Finish a pending provisioning | `user:provision` |
-| POST | `/users/{userId}/credential-reset` | Trigger a Keycloak required-actions email (Q-16) | `user:update` |
-| GET | `/users/{userId}/role-assignments` | Active and historical role grants | `user:read` |
+| GET | `/users` | List users | `user:read` — SA all; DA users with an ACTIVE membership in a department they administer. **AUDITOR: none** (D-2b) |
+| POST | `/users` | Provision a user (Workflow A) | `user:provision` in `departmentId` (DA: a **new** user into own department only, D-5), or `user:provision-platform` (SA; no department, platform roles only, D-10) |
+| GET | `/users/{userId}` | View user | `user:read` (scoped). A DA sees only the memberships and roles in their own departments (D-18) |
+| PATCH | `/users/{userId}` | Update profile fields | `user:update` + P-14 (AUTHORIZATION_DESIGN §6.4); `primaryDepartmentId` additionally needs `user:set-primary-department` (**SA only**, D-20) |
+| POST | `/users/{userId}/deactivate` | Deactivate (AUTH-004) | `user:deactivate` (**SA only**, D-8) |
+| POST | `/users/{userId}/activate` | Reactivate | `user:activate` (**SA only**, D-8a) |
+| POST | `/users/{userId}/provisioning/retry` | Finish a pending provisioning | SA; or a DA under **P-14** + rule 3 |
+| POST | `/users/{userId}/credential-reset` | Trigger a Keycloak required-actions email (Q-16), `UPDATE_PASSWORD` only (D-12, BL-P5-12) | `user:update` + P-14 |
+| POST | `/users/{userId}/identity-sync` | Re-apply the Keycloak enabled state and email (BL-P5-01, Phase 6) | `user:update` + P-14 |
+| GET | `/users/{userId}/role-assignments` | Active and historical role grants (D-18 filtering) | `user:read` |
 | POST | `/users/{userId}/role-assignments` | Grant a role | `role:assign-*` according to the role |
 | POST | `/users/{userId}/role-assignments/{assignmentId}/revoke` | Revoke a role | same as grant |
+
+**P-14 (approved 2026-12-07):** a DA may update a profile or email, reset credentials, re-sync identity or retry provisioning only when the target has at least one ACTIVE membership and every ACTIVE membership is in a department the DA administers; otherwise SA only, and the DA gets **403 `CROSS_DEPARTMENT_USER`**. A DA never acts on a user holding SA, AUD or DA anywhere (**403 `TARGET_IS_ADMINISTRATOR`**, rule 3).
+
+**`PENDING_PROVISIONING` targets (approved 2026-12-07):** `deactivate`, role grant, role revoke, and the membership add, reinstate and end routes (§6) → **409 `NOT_ACTIVE`**, nothing changed, audited DENIED (D-21 deferred; R-11a). Only `POST /users` itself (provisioning TX1) and the Super Admin bootstrap CLI write memberships or grants for a PENDING user.
 
 **GET `/users`**
 
@@ -141,50 +156,68 @@ Common user response (`UserDto`):
   "serviceNumber": "…", "departmentId": "uuid", "roles": ["POLICE_OFFICER"] }
 ```
 
+`departmentId` may be omitted **only** by a Super Admin (`user:provision-platform`) when every requested role is a platform role (D-10); the user then has no membership.
+
 - Validation:
   - `username` must match `^[a-z0-9][a-z0-9._-]{2,63}$`.
   - `email` must be a valid email, stored lowercased, ≤ 320 characters.
   - `fullName` 1–200 characters. `designation` ≤ 120. `serviceNumber` ≤ 64.
-  - `departmentId` must be an ACTIVE department.
-  - `roles` must be a non-empty subset of the department roles the actor may grant.
+  - `departmentId`, when given, must be an ACTIVE department.
+  - `roles` must be a non-empty subset of the roles the actor may grant (a DA: operational roles only, rule 2).
 - 201 `UserDto` (status `ACTIVE`), or 202 `UserDto` (status `PENDING_PROVISIONING`, Keycloak step pending).
 - Errors:
   - 409 `USERNAME_TAKEN` / `EMAIL_TAKEN` / `SERVICE_NUMBER_TAKEN`
-  - 403 if outside the actor's department or a role is not grantable
-  - 422 `DEPARTMENT_INACTIVE`
+  - 403 if outside the actor's department, or 403 `ROLE_NOT_GRANTABLE` if a role is not grantable
+  - **409 `DEPARTMENT_INACTIVE`** (D-17; was 422)
 
 **PATCH `/users/{userId}`** (`If-Match`)
 
-- Request: any of `fullName`, `designation`, `serviceNumber`, `email`, `primaryDepartmentId`. Email changes are pushed to Keycloak.
+- Request: any of `fullName`, `designation`, `serviceNumber`, `email`, `primaryDepartmentId`. Email changes are pushed to Keycloak (saga).
+- `primaryDepartmentId` is SA-only (D-20); it must be one of the target's ACTIVE memberships, or null. Users change their own through `PATCH /me`.
 - 200 `UserDto`.
-- Errors: 412/428; 409 `EMAIL_TAKEN`; 422 `NOT_A_MEMBER` (for `primaryDepartmentId`); 403 `SELF_MODIFICATION_FORBIDDEN` for status and role fields (those are not in this DTO anyway).
+- Errors: 412/428; 409 `EMAIL_TAKEN`; 422 `NOT_A_MEMBER` (for `primaryDepartmentId`); 403 `PERMISSION_DENIED` (a DA sending `primaryDepartmentId`); 403 `CROSS_DEPARTMENT_USER` (P-14); 403 `TARGET_IS_ADMINISTRATOR` (rule 3); 403 `SELF_MODIFICATION_FORBIDDEN` for status and role fields (those are not in this DTO anyway).
 
 **POST `/users/{userId}/deactivate`**
 
-- Request `{ "reason": "1–500 chars" }`. 200 `UserDto`.
-- Errors: 403 `SELF_MODIFICATION_FORBIDDEN`; 409 `LAST_SUPER_ADMIN`; 409 `ALREADY_DEACTIVATED`.
+- Request `{ "reason": "1–500 chars" }`. **Super Admin only** (D-8).
+- **Effect (D-15):** in one transaction, ends every ACTIVE membership and revokes every active role assignment (cause `USER_DEACTIVATED`, platform roles included), clears the primary department, ends sessions, writes history and audit rows; then disables the Keycloak account. Nothing is deleted.
+- 200 `UserDto` plus `membershipsEnded`, `rolesRevoked`.
+- Errors: 403 `SELF_MODIFICATION_FORBIDDEN`; 403 `PERMISSION_DENIED` (not an SA); 409 `LAST_SUPER_ADMIN`; 409 `ALREADY_DEACTIVATED`; **409 `NOT_ACTIVE` for a `PENDING_PROVISIONING` user, unchanged from Phase 5 (D-21 deferred)**.
 
 **POST `/users/{userId}/activate`**
 
-- Request `{ "reason": "…" }`. 200. 409 `ALREADY_ACTIVE`.
+- Request `{ "reason": "…" }`. **Super Admin only** (D-8a). **Status only: no membership, role or primary department is restored** (D-15). 200. 409 `ALREADY_ACTIVE`.
+
+**POST `/users/{userId}/provisioning/retry`**
+
+- Completes a pending provisioning (Phase 5 behaviour). **D-12b (approved 2026-12-07):** an existing Keycloak account is linked only when **both** its username and email match the ABHILEKH user; otherwise the user stays `PENDING_PROVISIONING` and the mismatch is audited. Retry adds no membership or role. Authorization: SA, or a DA under P-14; a platform-only PENDING user → SA only.
+
+**POST `/users/{userId}/credential-reset`**
+
+- Sends the Keycloak `UPDATE_PASSWORD` required-actions email (D-12; `CONFIGURE_TOTP` waits for SEC-MFA, D-9). Without SMTP configured: a clear error, *(proposed name)* 503 `CREDENTIAL_EMAIL_UNAVAILABLE`, audited FAILURE.
+
+**POST `/users/{userId}/identity-sync`** (Phase 6, BL-P5-01)
+
+- Re-applies the user's enabled state and email to Keycloak; idempotent. 200. Audited `user.idp_sync`.
 
 **POST `/users/{userId}/role-assignments`**
 
 - Request `{ "role": "PROSECUTOR", "departmentId": "uuid|null" }`.
-- Validation: `departmentId` is required for department roles and must be null for platform roles. The target must have an ACTIVE membership in that department.
-- 201 `{ id, role, departmentId, grantedAt, grantedBy }`.
-- Errors: 409 `ROLE_ALREADY_ACTIVE`; 422 `NOT_A_MEMBER`; 403 (escalation rules); 403 `SELF_MODIFICATION_FORBIDDEN`.
+- Validation: `departmentId` is required for department roles and must be null for platform roles. The target must have an ACTIVE membership in that department, and the department must be ACTIVE.
+- Who may grant: SA, AUD → SA only; DA → SA only; IO, PO, FE, PR, CA → SA, or a DA of that department (rule 2).
+- 201 `{ id, role, departmentId, grantedAt, grantedBy }`. `grantedBy` comes from the token, never from the body (rule 9).
+- Errors: 409 `ROLE_ALREADY_ACTIVE`; 422 `NOT_A_MEMBER`; 403 `ROLE_NOT_GRANTABLE`; 403 `TARGET_IS_ADMINISTRATOR`; 403 `SELF_MODIFICATION_FORBIDDEN`; 409 `DEPARTMENT_INACTIVE`; 409 `USER_NOT_ACTIVE` (DEACTIVATED target); **409 `NOT_ACTIVE` (`PENDING_PROVISIONING` target, R-11a)**.
 
 **POST `.../revoke`**
 
-- Request `{ "reason": "…" }`. 200.
-- Errors: 409 `LAST_SUPER_ADMIN`; 409 `ALREADY_REVOKED`.
+- Request `{ "reason": "…" }` (mandatory). 200.
+- Errors: 409 `LAST_SUPER_ADMIN`; 409 `ALREADY_REVOKED`; 403 `SELF_MODIFICATION_FORBIDDEN`; **409 `NOT_ACTIVE` (`PENDING_PROVISIONING` target; D-21 deferred, R-13)**.
 
 ## 5. Roles and categories (reference data)
 
 | Method | Route | Purpose | Permission |
 |---|---|---|---|
-| GET | `/roles` | List the 8 roles with scope | any authenticated user |
+| GET | `/roles` | List the 8 roles with scope | any authenticated user (`reference:read`) |
 | GET | `/case-categories` | List (`?includeInactive=true` for SA) | any authenticated user |
 | POST | `/case-categories` | Create `{ code, name, description?, sortOrder? }` | `category:manage` |
 | PATCH | `/case-categories/{categoryId}` | Update `name`, `description`, `sortOrder`, `isActive` (`code` immutable) | `category:manage` |
@@ -192,6 +225,7 @@ Common user response (`UserDto`):
 | POST | `/document-categories` | Create | `category:manage` |
 | PATCH | `/document-categories/{categoryId}` | Update | `category:manage` |
 
+- **Not in Phase 6 (D-16, approved):** the category routes and `category:manage` arrive with Phase 7 (case categories) and Phase 8 (document categories).
 - Validation: `code` matches `^[A-Z][A-Z0-9_]{1,39}$`; `name` 1–100 characters, unique case-insensitively.
 - Errors: 409 `CATEGORY_CODE_TAKEN` / `CATEGORY_NAME_TAKEN`; 409 `SYSTEM_CATEGORY_PROTECTED` (deactivating `OTHER`).
 
@@ -201,22 +235,28 @@ Common user response (`UserDto`):
 
 | Method | Route | Purpose | Permission |
 |---|---|---|---|
-| GET | `/departments` | List (`q`, `status`, paging, sort ∈ {`code`, `name`, `createdAt`}) | `department:read` (scoped per AUTHORIZATION_DESIGN §6.1) |
+| GET | `/departments` | List (`q`, `status`, paging, sort ∈ {`code`, `name`, `createdAt`}) | `department:read` (scoped per AUTHORIZATION_DESIGN §6.1; AUDITOR none, D-2b) |
 | POST | `/departments` | Create `{ code, name, description? }` | `department:create` |
 | GET | `/departments/{departmentId}` | View | `department:read` |
 | PATCH | `/departments/{departmentId}` | Update `name`, `description` (`If-Match`; `code` immutable) | `department:update` |
 | POST | `/departments/{departmentId}/deactivate` | `{ reason }` (DEPT-006: no data removed) | `department:deactivate` |
 | POST | `/departments/{departmentId}/reactivate` | `{ reason }` | `department:deactivate` |
-| GET | `/departments/{departmentId}/memberships` | List members (`status`, `role`, `q`, paging) | `department.member:manage` or `user:read` scope |
-| POST | `/departments/{departmentId}/memberships` | Add `{ userId }` (reactivates an ENDED row) | `department.member:manage` |
-| POST | `/departments/{departmentId}/memberships/{membershipId}/end` | `{ reason }`. Revokes department roles (DATABASE_DESIGN §4.5). Response lists affected case assignments | `department.member:manage` |
+| GET | `/departments/{departmentId}/memberships` | List members (`status`, `role`, `q`, paging) | `department.member:read` (in that department; split from the earlier "`department.member:manage` or `user:read` scope") |
+| POST | `/departments/{departmentId}/memberships` | Add an existing user `{ userId }`; an ENDED row is reinstated (same row; no role restored) | `department.member:add-existing` (**SA only**, D-5, D-5a) |
+| POST | `/departments/{departmentId}/memberships/{membershipId}/end` | `{ reason }` (**mandatory**, D-8). Revokes that department's roles only; the account and other memberships are untouched (DATABASE_DESIGN §4.5). From Phase 7 the response lists affected case assignments | `department.member:manage` (in that department) |
+
+A Department Admin creates memberships only by provisioning a new user into their own department (`POST /users`, D-5). A DA can't end the membership of a user who holds SA, AUD or DA anywhere (403 `TARGET_IS_ADMINISTRATOR`). The membership must belong to the department in the URL, else 404.
 
 - Validation: `code` matches `^[A-Z][A-Z0-9]{1,15}$`; `name` 1–200 characters.
 - Errors:
   - 409 `DEPARTMENT_CODE_TAKEN` / `DEPARTMENT_NAME_TAKEN`
-  - 409 `DEPARTMENT_INACTIVE` (adding members)
+  - 409 `DEPARTMENT_INACTIVE` (adding members; D-17)
   - 409 `MEMBERSHIP_ALREADY_ACTIVE`
-  - 403 `SELF_MODIFICATION_FORBIDDEN`
+  - 409 `USER_NOT_ACTIVE` (adding a DEACTIVATED user)
+  - **409 `NOT_ACTIVE` (adding, reinstating or ending a membership of a `PENDING_PROVISIONING` user; R-11a, R-13)**
+  - 409 `ALREADY_INACTIVE` / `ALREADY_ACTIVE` (department deactivate / reactivate)
+  - 400 (missing end reason)
+  - 403 `SELF_MODIFICATION_FORBIDDEN`; 403 `TARGET_IS_ADMINISTRATOR`
 
 ## 7. Cases
 
@@ -460,7 +500,7 @@ GET `/documents/{documentId}/access-history`
 
 | Method | Route | Purpose | Permission |
 |---|---|---|---|
-| GET | `/audit-events` | Search the audit trail | `audit:read` |
+| GET | `/audit-events` | Search the audit trail | `audit:read` (**held only by `AUDITOR`**, Q-15; Super Admins and Department Admins don't hold it; **implemented in Phase 9**) |
 | GET | `/audit-events/{eventId}` | One event (by `event_id` UUID) | `audit:read` |
 
 **GET `/audit-events`**
@@ -481,8 +521,8 @@ Totals:
 | Area | Endpoints |
 |---|---|
 | Health | 2 |
-| Me / auth | 2 |
-| Users and roles | 11 |
+| Me / auth | 3 (with `PATCH /me`, Phase 6) |
+| Users and roles | 12 (with `identity-sync`, Phase 6) |
 | Roles and categories | 7 |
 | Departments | 9 |
 | Cases | 8 |
@@ -493,6 +533,6 @@ Totals:
 | Grants | 3 |
 | Access history | 1 |
 | Audit | 2 |
-| **Total** | **64** |
+| **Total** | **66** |
 
 Every endpoint carries a permission from AUTHORIZATION_DESIGN, and each is covered by at least one negative authorization test (TESTING_STRATEGY §5).

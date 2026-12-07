@@ -22,10 +22,12 @@
     "build": "tsc -p tsconfig.build.json",
     "generate": "prisma generate",
     "migrate:status": "prisma migrate status",
-    "migrate:deploy": "prisma migrate deploy",
-    "migrate:dev": "prisma migrate dev --create-only",
-    "drift": "prisma migrate diff --from-migrations prisma/migrations --to-schema prisma/schema.prisma --exit-code",
-    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts"
+    "migrate:deploy": "node scripts/guard-migration.mjs && prisma migrate deploy",
+    "migrate:dev": "node scripts/guard-migration.mjs && prisma migrate dev --create-only",
+    "drift": "node ../tools/test-stack/test-stack.mjs run database-drift",
+    "test": "node ../tools/test-stack/test-stack.mjs run database",
+    "test:migrate:status": "node ../tools/test-stack/test-stack.mjs run database-migrate-status",
+    "test:migrate:deploy": "node ../tools/test-stack/test-stack.mjs run database-migrate-deploy"
   },
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",

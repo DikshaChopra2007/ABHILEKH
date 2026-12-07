@@ -1,7 +1,9 @@
 # ABHILEKH V1 — Testing Strategy
 
 **Status:** REVISED 2026-12-03 after approval of Q-01–Q-06 — awaiting approval of the revised design.
-**Tools:** Jest and Supertest (approved). No additional test frameworks are introduced for the backend. Playwright (PRD §7) belongs to the frontend phases and is outside this document's backend scope.
+**Tools:** Jest and Supertest (approved). No additional test frameworks are introduced for the backend.
+**B-06, accepted deviation (product owner, 2026-12-07; recorded in M0):** the backend keeps the existing **`node:test`** runner (tests compiled with `tsc` and run by `node:test` on the compiled output, `backend/README.md` B-06) for Phase 6, for compatibility with Phase 5. **Supertest may be used for HTTP integration tests under `node:test`**, without changing the runner; it is added as a pinned dev dependency only in the milestone that first needs it. **The project is not migrated to Jest in Phase 6.** Where this document says "Jest" (spies, scripts), read the `node:test` equivalent (`node:test` mocks).
+**Phase 6 (M0, 2026-12-07):** the Phase 6 test plan, personas and per-milestone tests are in [PHASE_6_FINAL_DESIGN_PROPOSAL.md](PHASE_6_FINAL_DESIGN_PROPOSAL.md) §13. Tests that need cases, documents or the audit API (T-AUTHZ-02…07, the case part of 08, 10–12, 17–19, 21, 22, 24–26) are scheduled in Phases 7–9, not Phase 6. **R-11a (approved 2026-12-07):** an administrative HTTP/API request to add a membership or grant a role to a `PENDING_PROVISIONING` user returns `409 NOT_ACTIVE`, changes nothing and writes a denial audit row (tested in M5, M6 and M7, also for a Super Admin caller); the two exceptions — provisioning TX1 for the user it creates, and the Super Admin bootstrap's single grant — are tested separately, retry adds nothing, and a code check confirms there is no bypass flag. Ending a membership or revoking a role of a PENDING user also returns `409 NOT_ACTIVE` (R-13 deferred under D-21). MFA tests move to the separate security milestone SEC-MFA (D-9). Playwright (PRD §7) belongs to the frontend phases and is outside this document's backend scope.
 **Priority order:** negative authorization tests come first, then data-integrity tests (versioning, transactions, storage consistency), then the functional happy paths.
 
 ---
@@ -24,6 +26,7 @@
 - **Real Keycloak e2e:** a **separate test realm** (`abhilekh-test`) with a test-only client that has Direct Access Grants enabled, so scripts can obtain tokens without a browser. This client **must never exist in the `abhilekh` realm**. A configuration test asserts that the production realm export has no client with direct access grants.
 - **Data:** factories create users, departments, memberships, roles, cases and documents. Between suites the DB is reset with `TRUNCATE ... RESTART IDENTITY` using **owner** credentials (the app role cannot truncate, by design). Each suite uses unique bucket prefixes.
 - **Fault injection:** port adapters (`ObjectStoragePort`, `MalwareScannerPort`, `IdentityProviderPort`) are swapped in tests for fault-injecting decorators (fail on call N, fail mid-stream, delay). For DB-commit failure, a Jest spy on `TransactionRunner` throws after the storage copy.
+- **Phase 6 isolated test environment (design APPROVED 2026-12-07, not created):** Phase 6 database, migration and backend-integration tests run only on a separate test stack: Compose project `abhilekh-test` with its own PostgreSQL server (`127.0.0.1:5433`; databases `abhilekh_phase6_migration_test` and shadow `abhilekh_phase6_migration_shadow`) and its own Keycloak (`127.0.0.1:8081`, realm `abhilekh-test`, test-only secrets). Test processes load `.env.test`, never the root `.env`, and run a preflight (server marker, database allow-list, explicit Prisma URLs, issuer) before any operation. Real-Keycloak tests (B-KC) create and delete users only in `abhilekh-test`; nothing is created in or deleted from the development realm. Resets of the test database happen only with an explicit per-run opt-in and the product owner's go-ahead; the `TRUNCATE` reset above applies only on the test server. The backend's object-store and ClamAV readiness checks run against in-process protocol stubs (`SCAN_MODE` stays `required`), so no test contacts the development object store or ClamAV. The test stack is started only through a launcher that refuses when memory is insufficient. Runner: `node:test` (B-06, accepted deviation, proposal §12.2). Design: [PHASE_6_TEST_ISOLATION_DESIGN.md](PHASE_6_TEST_ISOLATION_DESIGN.md).
 - **Coverage gates [proposal]:** 80% lines overall; **95% lines/branches for `security/authorization` and `security/audit`**; 100% of permission-matrix cells asserted.
 
 ## 3. Unit tests (highlights)
@@ -41,6 +44,8 @@
 | T-UNIT-09 | Error mapper: Prisma, S3 and IdP errors → safe problem details | API-003, API-007 |
 
 ## 4. Database tests
+
+**Phase 6 (design APPROVED 2026-12-07, not yet implemented):** these tests run against `abhilekh_phase6_migration_test` on the isolated test server (§2), not against `abhilekh_test`. Drift checks use the test server's shadow database, not `abhilekh_shadow`.
 
 | ID | Test | Req |
 |---|---|---|
@@ -88,7 +93,7 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 | T-AUTHZ-05 | IO1-lead requests `/documents/{DocC1}/versions/{versionOfDocC2}/content` (mixed IDs) | 404 | DOC-014 |
 | T-AUTHZ-06 | PO1-member removed from C1 **after** listing documents → content request | 404 | RBAC-005 |
 | T-AUTHZ-07 | PO1-member's POLICE_OFFICER role revoked → still an active `case_members` row → content request | 404 (ineffective membership) | RBAC-007 |
-| T-AUTHZ-08 | D1 deactivated → IO1-lead can still read C1 documents; cannot create a case in D1; DA1 cannot add members to D1 | as stated | DEPT-006 |
+| T-AUTHZ-08 | D1 deactivated → IO1-lead can still **read** C1 documents (read-only, D-3: no upload, version, modification or new assignment through D1); cannot create a case in D1; DA1 cannot add members to D1 or act as DA there. Admin part: Phase 6; case part: Phase 7 | as stated | DEPT-006, D-3 |
 | T-AUTHZ-09 | CA-x requests Doc-B (no grant) metadata or content; grant expired; grant revoked | 404 | Q-03 |
 | T-AUTHZ-10 | DA1 requests `/documents/{DocC1}/content` (not a member) | 403 (case visible as metadata, content not permitted) | least privilege |
 | T-AUTHZ-11 | SA requests `/cases/{C1}` and C1 documents | 404 | SCOPE §3 |
@@ -101,7 +106,7 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 | T-AUTHZ-18 | CONTRIBUTOR creates a version of another member's document | 403 | Q-01 matrix |
 | T-AUTHZ-19 | Upload to CLOSED or archived case; version on archived document | 409 `CASE_READ_ONLY` / `DOCUMENT_ARCHIVED` | Q-04 |
 | T-AUTHZ-20 | Route-coverage test: every route has `@Public` or `@RequirePermission`; the public set equals {health live, health ready} | pass | RBAC-007 |
-| T-AUTHZ-21 | Non-auditor calls `/audit-events` | 403 | AUD-008 |
+| T-AUTHZ-21 | Non-auditor (including SA and DA, Q-15) calls `/audit-events` (Phase 9) | 403 | AUD-008 |
 | T-AUTHZ-22 | Eligibility: IO2 (D2) assigned as INVESTIGATOR on C1 → 422; FE-x as CONTRIBUTOR, PR-x as REVIEWER, CA-x as RESTRICTED_VIEWER → 201; FE-x as REVIEWER, PR-x as CONTRIBUTOR, CA-x as CONTRIBUTOR → 422 | as stated | Q-02 (approved pairings), CASE-010 |
 | T-AUTHZ-24 | Cross-department member whose department role is revoked after assignment → next request to the case → 404 (pairing re-validated on every access) | 404 | Q-02 |
 | T-AUTHZ-25 | CA-x lists C1 documents, searches by a title only Doc-B has, and reads `CaseDto.documentCount` → only granted, unexpired documents appear and are counted; Doc-B metadata never appears | as stated | Q-03 |
@@ -121,10 +126,10 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 | T-AUTH-07 | Unknown `sub` | 403 `USER_NOT_PROVISIONED` + audit | AUTH-003 |
 | T-AUTH-08 | Token whose email matches an existing user but whose `sub` differs | 403 (no linking by email) | AUTH-003 |
 | T-AUTH-09 | User deactivated while holding a valid token → next request | 403 `USER_NOT_ACTIVE`; IdP disable called | AUTH-004, AUTH-007 |
-| T-AUTH-10 | Reactivation restores access but not revoked roles | as stated | AUTH-004 |
+| T-AUTH-10 | Reactivation (SA only) restores sign-in but **no** membership, role or primary department (D-15, D-8a) | as stated | AUTH-004 |
 | T-AUTH-11 | `POST /auth/logout` → same token reused | 403 `SESSION_ENDED`; `auth.logout` audited | AUTH-005 |
 | T-AUTH-12 | Provisioning: IdP failure leaves PENDING; retry is idempotent (finds the existing IdP user by attribute) | as stated | AUTH-003 |
-| T-AUTH-13 | Real Keycloak e2e: login through the test realm; brute-force lockout after N failures; OTP required for MFA group members | pass | AUTH-001, AUTH-009 |
+| T-AUTH-13 | Real Keycloak e2e: login through the test realm; brute-force lockout after N failures; OTP required for MFA group members (**OTP part moved to SEC-MFA, D-9**) | pass | AUTH-001, AUTH-009 |
 | T-AUTH-14 | JWKS unavailable with an empty cache → 503, never 200 | fail closed | NFR-REL-003 |
 
 ## 7. Department, case, document, versioning, audit and API tests
@@ -135,8 +140,8 @@ For **every** endpoint in API_DESIGN, an automatically generated suite runs the 
 |---|---|---|
 | T-DEPT-01 | SA creates and updates a department; duplicate code or name → 409; code is immutable | DEPT-001, DEPT-002 |
 | T-DEPT-02 | Add and end membership; ending revokes department roles and clears the primary department; affected case assignments returned | DEPT-003 |
-| T-DEPT-03 | DA1 provisions, updates and deactivates users in D1 only; D2 → 403/404 | DEPT-004, DEPT-005 |
-| T-DEPT-04 | Deactivating a department keeps cases, documents and versions (row counts unchanged) and blocks new cases | DEPT-006 |
+| T-DEPT-03 | DA1 provisions new users into D1 and updates users of D1 only (P-14); D2 → 403/404; **no DA deactivates any user (403, D-8)** | DEPT-004, DEPT-005 |
+| T-DEPT-04 | Deactivating a department keeps memberships and role rows (and, from Phase 7, cases, documents and versions; row counts unchanged), blocks new memberships, grants and cases (409 `DEPARTMENT_INACTIVE`), and removes DA powers there | DEPT-006 |
 | T-USER-01 | Provision user: rows, Keycloak create called with the correct attribute, audit events | AUTH-003, DEPT-003 |
 | T-USER-02 | Role grant and revoke produce audit with before and after | RBAC-002, RBAC-008 |
 

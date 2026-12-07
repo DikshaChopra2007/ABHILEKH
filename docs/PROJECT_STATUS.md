@@ -6,7 +6,8 @@
 - V1 infrastructure (Phase 3): complete.
 - **Backend foundation (Phase 4): implemented and verified.**
 - **Authentication and application users (Phase 5): implemented and verified. Accepted for the development environment on 2026-12-05**, subject to the corrections and decisions in §7; production readiness depends on the backlog in §8. The `/users` HTTP API waits for Phase 6.
-- Not started: departments and authorization (Phase 6), cases and documents (Phases 7–8), and the frontend.
+- **Departments and authorization (Phase 6): design approved; implementation authorized milestone by milestone (C13-12, approved 2026-12-07).** Milestone M0 (design documents brought into agreement with the approved decisions) is in progress; no Phase 6 code, schema or migration exists yet. Each milestone stops for product-owner review; M1 runs only on the isolated Phase 6 test environment ([`PHASE_6_FINAL_DESIGN_PROPOSAL.md`](versions/V1/design/PHASE_6_FINAL_DESIGN_PROPOSAL.md) §0e, §12).
+- Not started: cases and documents (Phases 7–8), and the frontend.
 **Evidence:** [`INFRASTRUCTURE_VERIFICATION.md`](versions/V1/design/INFRASTRUCTURE_VERIFICATION.md) (test results), [`OBJECT_STORE_EVALUATION.md`](versions/V1/design/OBJECT_STORE_EVALUATION.md) (Q-06), [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md).
 
 ## Overall verdict
@@ -74,7 +75,8 @@ Two items are **not final**:
   - multi-node or erasure-coded object store.
 - **Audit:** cryptographic tamper evidence (hash chain or external anchoring).
 - **Application:**
-  - Phase 6: departments, memberships, roles, `PermissionGuard` and the matrix, the `/users` HTTP API, `primary_department_id`, `mfa-required` sync and the conditional OTP flow (AUTH-009);
+  - Phase 6 (design approved; milestones M0–M8): departments, memberships and membership history, roles, `PermissionGuard` and the approved matrix, the `/users` HTTP API (every route traces to IMPLEMENTATION_PLAN §7/§8, D-19), `primary_department_id`, the Super Admin bootstrap CLI command (D-7);
+  - SEC-MFA (separate security milestone, D-9): `mfa-required` sync and the conditional OTP flow (AUTH-009); not part of Phase 6;
   - business modules: cases (Phase 7), documents (Phase 8);
   - the backend container image (`app` profile);
   - ESLint dependency-boundary rules;
@@ -231,7 +233,7 @@ Nothing was committed or pushed. No migration was edited, no data or volume remo
 - **Keycloak:** user-profile declaration of `abhilekh_user_id` (admin-only) and admin-only profile fields, applied to the live realm and added to the realm file.
 - **Audit:** a minimal writer for authentication and user-lifecycle events, metadata allow-listed, denial rows rate-limited.
 
-**Not built here, by design:** roles, departments, `PermissionGuard` and the `/users` HTTP API (Phase 6: an admin API without the permission layer would be unsafe); case-level permissions; the conditional OTP flow (AUTH-009, Phase 6 with the `mfa-required` sync).
+**Not built here, by design:** roles, departments, `PermissionGuard` and the `/users` HTTP API (Phase 6: an admin API without the permission layer would be unsafe); case-level permissions; the conditional OTP flow (AUTH-009) with the `mfa-required` sync — *since moved to the separate security milestone SEC-MFA (D-9, 2026-12-06); it is not part of Phase 6.*
 
 **Verification run on 2026-12-05 (sequential, development stack):**
 
@@ -256,6 +258,13 @@ Nothing was committed or pushed. No migration was edited, no data or volume remo
 - **Medium / Low:** hardening.
 
 Nothing here affects the development acceptance. Code changes for these items need approval first.
+
+**Targets confirmed by D-12 (approved 2026-12-06; PHASE_6_FINAL_DESIGN_PROPOSAL §14):**
+- **Phase 6:** BL-P5-01 (idempotent identity-provider sync), 05, 09, 10, 11, 14, and 12 for the `credential-reset` endpoint only (Keycloak execute-actions with `UPDATE_PASSWORD` only; `CONFIGURE_TOTP` waits for SEC-MFA, D-9; SMTP stays Phase 10).
+- **Phase 6, by specific decision:** BL-P5-02 → D-12a (reject access tokens without `sid`, fail closed; milestone M3); BL-P5-03 → D-12b (retry linking also checks username and email; mismatch refused and audited).
+- **Phase 10:** BL-P5-04, 06, 07, 08, 13.
+
+Where a row below says otherwise, these targets govern.
 
 | ID | Type | Item | Priority | Target |
 |---|---|---|---|---|

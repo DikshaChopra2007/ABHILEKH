@@ -3,7 +3,9 @@
 // is stopped by the append-only triggers. No superuser connection is used.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pool, sqlError } from './helpers.ts';
+import type pg from 'pg';
+import { pool, refusalProbePool, SHADOW_DB, sqlError } from './helpers.ts';
+import { REFUSAL_PROBE_DBS } from './test-target.ts';
 
 const app = pool('app');
 const owner = pool('owner');
@@ -89,10 +91,14 @@ test('T-DB-10 app has no DELETE or TRUNCATE privilege on ANY table, and cannot r
   const { rows } = await app.query(`select table_name, privilege_type from information_schema.role_table_grants
                                     where grantee = 'abhilekh_app' and privilege_type in ('DELETE','TRUNCATE','REFERENCES','TRIGGER')`);
   assert.deepEqual(rows, []);
-  for (const db of ['abhilekh_shadow', 'keycloak', 'postgres', 'template1']) {
-    const other = pool('app', db);
+  // Test server: the shadow database and the maintenance databases.
+  const probes: Array<[string, pg.Pool]> = [[SHADOW_DB, pool('app', SHADOW_DB)], ...REFUSAL_PROBE_DBS.map((db) => [db, refusalProbePool(db)] as [string, pg.Pool])];
+  for (const [db, other] of probes) {
     const e = await sqlError(other, 'select 1');
     await other.end();
     assert.equal(e.code, '42501', `connect to ${db} must be refused, got ${e.code}`);
   }
+  // No development database exists on the test server.
+  const { rows: dev } = await owner.query(`select datname from pg_database where datname in ('abhilekh', 'abhilekh_test', 'abhilekh_shadow', 'keycloak')`);
+  assert.deepEqual(dev, [], 'no development database on the test server');
 });

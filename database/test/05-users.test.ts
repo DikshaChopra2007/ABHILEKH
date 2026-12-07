@@ -26,7 +26,8 @@ test('T-DB-13 hand-written users/auth_sessions objects exist; app has SELECT/INS
   const checks = (await q(`select conname from pg_constraint where conrelid in ('users'::regclass, 'auth_sessions'::regclass) and contype = 'c' order by 1`)).map((r) => r.conname);
   assert.deepEqual(checks, ['auth_sessions_end_reason_ck', 'auth_sessions_ended_ck', 'users_active_subject_ck', 'users_email_lower_ck', 'users_full_name_ck', 'users_row_version_ck', 'users_username_ck']);
   const triggers = (await q(`select tgname from pg_trigger where tgrelid = 'users'::regclass and not tgisinternal`)).map((r) => r.tgname);
-  assert.deepEqual(triggers, ['users_subject_immutable']);
+  // Phase 6 adds the constraint triggers of guards G-1 and G-2 on users (M0b §10.3).
+  assert.deepEqual(triggers.sort(), ['users_deactivated_holds_nothing', 'users_primary_department_active', 'users_subject_immutable']);
   for (const t of ['users', 'auth_sessions']) {
     const grants = (await q(`select privilege_type from information_schema.role_table_grants where grantee = 'abhilekh_app' and table_name = '${t}' order by 1`)).map((r) => r.privilege_type);
     assert.deepEqual(grants, ['INSERT', 'SELECT', 'UPDATE'], t);

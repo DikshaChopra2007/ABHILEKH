@@ -2,7 +2,7 @@
 //
 //   1. JwtAuthGuard  validates the access token (TokenVerifier)
 //   2. ActorGuard    maps it to an ACTIVE application user (ActorResolver)
-//   (3. PermissionGuard, deny by default, arrives in Phase 6)
+//   3. PermissionGuard  deny by default (security/authorization, Phase 6 M4)
 //
 // Both skip routes marked @Public() (only /health/live and /health/ready).
 // Every other route, including any added later, requires authentication by
