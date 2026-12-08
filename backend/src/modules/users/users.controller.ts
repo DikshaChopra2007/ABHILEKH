@@ -82,7 +82,7 @@ export class UsersController {
   @Post(':userId/credential-reset')
   @HttpCode(202)
   @RequirePermission('user:update', { audit: 'user.credential_reset' })
-  @ApiOperation({ summary: 'Keycloak emails an UPDATE_PASSWORD link (D-12). 503 CREDENTIAL_EMAIL_UNAVAILABLE without SMTP' })
+  @ApiOperation({ summary: 'Keycloak emails an UPDATE_PASSWORD link (D-12). 503 CREDENTIAL_EMAIL_UNAVAILABLE when Keycloak cannot send email; 409 CREDENTIAL_RESET_REJECTED when the Keycloak account has no email or is disabled' })
   async credentialReset(@CurrentActor() actor: Actor, @Param('userId', UUID) id: string) {
     await this.users.credentialReset(actor, id);
     return { requested: true, actions: ['UPDATE_PASSWORD'] };

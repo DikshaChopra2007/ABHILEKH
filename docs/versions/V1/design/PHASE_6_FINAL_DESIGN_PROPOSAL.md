@@ -1137,22 +1137,55 @@ All routes sit under `/api/v1`, use the Phase 4/5 conventions (RFC 9457 problems
 - Membership and department-role changes also write `department_membership_history` rows in the same transaction (D-6). The history table complements the audit trail; it does not replace it.
 - Audit records are read only by `AUDITOR` (Q-15, D-2b), through the Phase 9 API.
 
-| Action | Outcomes | Allow-listed metadata (proposed) | In AS §2.2? |
+**Metadata table amended to the implementation (decision 2026-12-08, Phase 6 final verification, finding B-2).**
+
+- **Source of truth:** the keys below are those in `METADATA_ALLOW_LIST` (`backend/src/security/audit/audit.service.ts`). That list is authoritative.
+- **History:** the 2026-12-07 version of this table proposed different names. The differences and what they mean are listed under the table.
+- **Common keys:**
+  - any denial row may also carry `permission`, the permission that was checked;
+  - the target user is always the row's `resource_id`, with resource type `USER`.
+
+| Action | Outcomes | Allow-listed metadata (as implemented) | In AS §2.2? |
 |---|---|---|---|
 | `department.create` | S / D | `code`, `name` | yes |
-| `department.update` | S / D | `changedFields`, `before`, `after` (name and description only) | yes |
+| `department.update` | S / D | `fields` (names of the changed fields), `nameBefore`, `nameAfter`, `descriptionBefore`, `descriptionAfter` (only when the request contains `description`; added 2026-12-08) | yes |
 | `department.deactivate` / `department.reactivate` | S / D | `reason` | yes |
-| `department.membership_add` | S / D | `userId`, `rejoined` | yes |
-| `department.membership_end` | S / D | `userId`, `reason`, `rolesRevoked`, `cause` (`MANUAL` / `USER_DEACTIVATED`) | yes |
-| `role.assign` | S / D | `userId`, `role`, `departmentId`, `before`, `after` | yes |
-| `role.revoke` | S / D | `userId`, `role`, `departmentId`, `reason`, `cause` (`MANUAL` / `MEMBERSHIP_ENDED` / `USER_DEACTIVATED`) | yes |
-| `user.provision` (extended) | S / F / D | adds `departmentId`, `roles` | yes |
-| `user.update` | S / D | `changedFields`, `emailChanged`, `idpSyncPending` | yes |
-| `user.credential_reset` | S / F / D | `idpError` | yes |
-| `user.idp_sync` **[new]** | S / F / D | `operation`, `idpError` | **no**, catalogue addition needed |
-| `user.deactivate` (extended) | S / D | adds `membershipsEnded`, `rolesRevoked` (D-15) | yes |
-| `user.activate` | S / D | unchanged; nothing restored (D-15) | yes |
-| `system.bootstrap_super_admin` | S / F | `username` | yes (already allow-listed in code) |
+| `department.read` | D only | `permission`, `departmentId` | yes (approved 2026-12-07) |
+| `department.membership_add` | S / D | `membershipId`, `departmentId`, `userId`, `reinstated` | yes |
+| `department.membership_end` | S / D | `membershipId`, `departmentId`, `userId`, `reason`, `cause` (`MANUAL` / `USER_DEACTIVATED`), `rolesRevoked`, `primaryCleared` | yes |
+| `role.assign` | S / D | `role`, `departmentId`, `assignmentId`, `rolesBefore`, `rolesAfter` | yes |
+| `role.revoke` | S / D | `role`, `departmentId`, `assignmentId`, `reason`, `cause` (`MANUAL` / `MEMBERSHIP_ENDED` / `USER_DEACTIVATED`), `rolesBefore`, `rolesAfter` | yes |
+| `user.provision` (extended) | S / F / D | `stage`, `username`, `idpError`, `departmentId`, `roles` | yes |
+| `user.provision_retry` | S / F / D | `stage`, `idpError`, `linkedExisting`, `mismatch` (D-12b) | yes |
+| `user.update` | S / D | `fields` (names of the changed fields), `primaryDepartmentBefore`, `primaryDepartmentAfter`, `self` (PATCH `/me`), `idpSyncPending` (allowed; not written today) | yes |
+| `user.read` | D only | `permission`, `departmentId` | yes (approved 2026-12-07) |
+| `user.credential_reset` | S / F / D | `actions`, `idpError` | yes |
+| `user.idp_sync` **[new]** | S / F / D | `enabled`, `emailSynced`, `idpError` | yes (added to AS §2.2) |
+| `user.idp_sync_failed` | F | `operation` (`deactivate` / `activate` / `email` / `end_session`), `idpError` | yes |
+| `user.deactivate` (extended) | S / D | `reason`, `sessionsEnded`, `idpSyncPending`, `membershipsEnded`, `rolesRevoked`, `primaryCleared` (D-15) | yes |
+| `user.activate` | S / D | `reason`, `idpSyncPending`; nothing restored (D-15) | yes |
+| `system.bootstrap_super_admin` | S / F / D | `username`, `stage`, `idpError` | yes |
+
+**Differences from the 2026-12-07 proposal, and what each means:**
+
+- **`changedFields` → `fields`** (`department.update`, `user.update`): the same content, a list of the changed field names.
+- **`department.update` before and after values:**
+  - the name is always recorded with its values (`nameBefore` / `nameAfter`);
+  - **since 2026-12-08 (approved enhancement)**, a request that contains `description` also records `descriptionBefore` and `descriptionAfter`. A cleared description is `null`, and the stored, trimmed value is the one recorded;
+  - **both values are recorded complete, up to 2000 characters each** (the API maximum). This is the only exception to the 500-character limit on audit metadata strings (`LONG_STRING_LIMITS`, approved 2026-12-08). A value above 2000 characters is refused, never cut; the API already rejects such a description with 400. "Characters" are Unicode code points, the unit of the API validator and of `VARCHAR(2000)` (Unicode defect fix, 2026-12-08): 2000 emoji or other astral characters are recorded whole. To hold the largest such row (about 17.3 KB in 4-byte characters), the database limit on audit metadata was raised from 8192 to 32768 bytes (migration `20261208000000_audit_metadata_size_limit`).
+- **`rejoined` → `reinstated`** (`department.membership_add`): the same meaning (D-5a: an ENDED membership row was reinstated).
+- **`role.assign`:**
+  - `before`/`after` are named `rolesBefore`/`rolesAfter`: the user's active role labels, `ROLE@departmentId` or `ROLE`;
+  - the target user is the row's `resource_id`, not a `userId` key;
+  - `assignmentId` is added.
+- **`user.update` `emailChanged`:** not a separate key. An email change appears as `"email"` in `fields`.
+- **`user.update` `idpSyncPending`:** allowed but not written. A failed Keycloak email update writes its own `user.idp_sync_failed` row (`operation: "email"`). `idpSyncPending` is derived from that row on reads (BL-P5-01).
+- **`user.idp_sync` `operation`:** this key belongs to `user.idp_sync_failed`. A `user.idp_sync` row, which is always a full re-sync, records `enabled` and `emailSynced` instead.
+- **Additions not in the proposal:**
+  - `membershipId`, `assignmentId`, `primaryCleared`, `sessionsEnded`, `stage`, `actions`, `self` and `permission`;
+  - the DENIED-only `user.read` / `department.read`;
+  - `user.provision_retry`, with D-12b `mismatch` and `linkedExisting`.
+- **`system.bootstrap_super_admin`:** also records `stage` and `idpError`. A refused bootstrap (`SUPER_ADMIN_EXISTS`) is audited DENIED.
 
 ---
 

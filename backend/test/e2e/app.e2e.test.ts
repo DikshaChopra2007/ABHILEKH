@@ -3,10 +3,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ProbeModule, SECRET_IN_ERROR } from '../support/probe.module';
-import { startApp, testConfig, waitReady, type RunningApp } from '../support/test-app';
+import { ensureTestEnvironment, startApp, testConfig, waitReady, type RunningApp } from '../support/test-app';
 
 let s: RunningApp;
-test.before(async () => { s = await startApp(testConfig(), [ProbeModule]); });
+test.before(async () => {
+  await ensureTestEnvironment(); // marker check + stubs before anything connects (test-environment.ts)
+  s = await startApp(testConfig(), [ProbeModule]);
+});
 test.after(async () => { await s?.close(); });
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

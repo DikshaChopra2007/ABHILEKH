@@ -22,7 +22,7 @@ import { AuditService } from '../../security/audit/audit.service';
 import type { Actor } from '../../security/auth/actor';
 import { actorUserId, historyActor, operationActorOf, type OperationActor } from '../../security/auth/operation-actor';
 import { canAddExistingMember, canEndMembership } from '../../security/authorization/admin-rules';
-import { refuse, requireAllowed, withDenialAudit } from '../../security/authorization/denial';
+import { requireAllowed, withDenialAudit } from '../../security/authorization/denial';
 import { loadTargetSnapshot, lockUser } from '../../security/authorization/target-snapshot';
 import type { MembershipListQueryDto } from './departments.dto';
 
@@ -76,7 +76,8 @@ export class MembershipsService {
       const rid = RequestContext.current()?.requestId ?? null;
       let membershipId: string;
       let reinstated = false;
-      if (existing[0]?.status === 'ACTIVE') refuse(new ConflictError('MEMBERSHIP_ALREADY_ACTIVE', 'The user is already an active member of this department.'), denial);
+      // A state conflict is not an authorization refusal (AS §2.1): no audit row (decision 2026-12-07, final verification).
+      if (existing[0]?.status === 'ACTIVE') throw new ConflictError('MEMBERSHIP_ALREADY_ACTIVE', 'The user is already an active member of this department.');
       if (existing[0]) {
         membershipId = existing[0].id;
         reinstated = true;
@@ -107,7 +108,8 @@ export class MembershipsService {
       const target = await loadTargetSnapshot(tx, m.userId);
       requireAllowed(canEndMembership(actor, target, departmentId), denial);
       const rows = await tx.$queryRaw<Array<{ status: string }>>`SELECT status::text AS status FROM department_memberships WHERE id = ${membershipId}::uuid FOR UPDATE`;
-      if (rows[0]?.status !== 'ACTIVE') refuse(new ConflictError('MEMBERSHIP_NOT_ACTIVE', 'This membership has already ended.'), denial);
+      // A state conflict is not an authorization refusal (AS §2.1): no audit row (decision 2026-12-08, final verification).
+      if (rows[0]?.status !== 'ACTIVE') throw new ConflictError('MEMBERSHIP_NOT_ACTIVE', 'This membership has already ended.');
       return endMembershipInTx(tx, this.audit, { membershipId, userId: m.userId, departmentId, reason, cause: 'MANUAL', by: operationActorOf(actor) });
     }, TX));
     return { membership: await this.view(membershipId), ...r };
@@ -167,11 +169,10 @@ export async function endMembershipInTx(
     data: { status: 'ENDED', endedAt: now, endedById: actorUserId(a.by), endReason: a.reason, endCause: a.cause },
   });
   await tx.departmentMembershipHistory.create({ data: { membershipId: a.membershipId, eventType: 'MEMBERSHIP_ENDED', cause: a.cause, reason: a.reason, ...who, requestId: rid } });
-  if (a.cause === 'MANUAL') {
-    await audit.record(tx, {
-      action: 'department.membership_end', outcome: 'SUCCESS', ...auditActor, resourceType: 'USER', resourceId: a.userId, departmentId: a.departmentId,
-      metadata: { membershipId: a.membershipId, departmentId: a.departmentId, userId: a.userId, reason: a.reason, rolesRevoked: grants.length, primaryCleared: primaryCleared > 0 },
-    });
-  }
+  // One row per ended membership for BOTH causes (proposal §10 table: cause MANUAL / USER_DEACTIVATED).
+  await audit.record(tx, {
+    action: 'department.membership_end', outcome: 'SUCCESS', ...auditActor, resourceType: 'USER', resourceId: a.userId, departmentId: a.departmentId,
+    metadata: { membershipId: a.membershipId, departmentId: a.departmentId, userId: a.userId, reason: a.reason, cause: a.cause, rolesRevoked: grants.length, primaryCleared: primaryCleared > 0 },
+  });
   return { rolesRevoked: grants.length, primaryCleared: primaryCleared > 0 };
 }

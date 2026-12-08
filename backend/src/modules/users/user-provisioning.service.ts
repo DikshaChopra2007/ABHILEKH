@@ -29,7 +29,7 @@ import { IDENTITY_PROVIDER, IdentityProviderError, type IdentityProviderPort } f
 import { AuditService } from '../../security/audit/audit.service';
 import { canProvision, type TargetSnapshot } from '../../security/authorization/admin-rules';
 import type { Decision } from '../../security/authorization/decision';
-import { refuse, requireAllowed, withDenialAudit } from '../../security/authorization/denial';
+import { refuse, requireAllowed, withDenialAudit, type DenialEvent } from '../../security/authorization/denial';
 import { ROLES, type RoleCode } from '../../security/authorization/roles';
 import type { AuthorizationSubject } from '../../security/authorization/subject';
 import { loadTargetSnapshot } from '../../security/authorization/target-snapshot';
@@ -210,7 +210,7 @@ export class UserProvisioningService {
   }
 
   /** Runs `policy` on the target read under a row lock; a refusal is audited DENIED. */
-  async checkPolicy(userId: string, policy: TargetPolicy, denial: Omit<Parameters<typeof refuse>[1], never>): Promise<TargetSnapshot> {
+  async checkPolicy(userId: string, policy: TargetPolicy, denial: DenialEvent): Promise<TargetSnapshot> {
     return withDenialAudit(this.audit, () => this.prisma.client.$transaction(async (tx) => {
       await this.lock(tx, userId);
       const t = await loadTargetSnapshot(tx, userId);
@@ -238,7 +238,8 @@ export class UserProvisioningService {
       await takeSuperAdminLock(tx); // must be the first statement (M0b §9.4)
       const current = await this.lock(tx, userId);
       if (policy) requireAllowed(policy(await loadTargetSnapshot(tx, userId)), denial);
-      if (current.status === 'DEACTIVATED') refuse(new ConflictError('ALREADY_DEACTIVATED', 'This user is already deactivated.'), denial);
+      // A state conflict is not an authorization refusal (AS §2.1): no audit row (decision 2026-12-07, final verification).
+      if (current.status === 'DEACTIVATED') throw new ConflictError('ALREADY_DEACTIVATED', 'This user is already deactivated.');
       if (current.status !== 'ACTIVE') refuse(new ConflictError('NOT_ACTIVE', 'Only an active user can be deactivated.'), denial);
       if (await wouldRemoveLastSuperAdmin(tx, userId)) refuse(new ConflictError('LAST_SUPER_ADMIN', 'The last active Super Admin cannot be deactivated.'), denial);
 
@@ -282,7 +283,8 @@ export class UserProvisioningService {
     const user = await withDenialAudit(this.audit, () => this.prisma.client.$transaction(async (tx) => {
       const current = await this.lock(tx, userId);
       if (policy) requireAllowed(policy(await loadTargetSnapshot(tx, userId)), denial);
-      if (current.status === 'ACTIVE') refuse(new ConflictError('ALREADY_ACTIVE', 'This user is already active.'), denial);
+      // A state conflict is not an authorization refusal (AS §2.1): no audit row (decision 2026-12-07, final verification).
+      if (current.status === 'ACTIVE') throw new ConflictError('ALREADY_ACTIVE', 'This user is already active.');
       if (current.status !== 'DEACTIVATED') refuse(new ConflictError('NOT_DEACTIVATED', 'Only a deactivated user can be activated.'), denial);
       const u = await tx.user.update({
         where: { id: userId },
@@ -326,8 +328,14 @@ export class UserProvisioningService {
 
   /**
    * Credential reset (D-12, Q-16): Keycloak emails the person an UPDATE_PASSWORD link.
-   * ABHILEKH never sets or sees a password. Without SMTP: 503 CREDENTIAL_EMAIL_UNAVAILABLE,
-   * audited FAILURE (BL-P5-12). CONFIGURE_TOTP waits for SEC-MFA (D-9).
+   * ABHILEKH never sets or sees a password. CONFIGURE_TOTP waits for SEC-MFA (D-9).
+   * Keycloak 26.8.2 answers, verified on the test realm (final verification, 2026-12-07):
+   *   500 "Failed to send execute actions email: …"  no mail server configured, or sending failed
+   *                                                   → 503 CREDENTIAL_EMAIL_UNAVAILABLE (BL-P5-12)
+   *   400 "User email missing" / "User is disabled"   the account cannot receive the email
+   *                                                   → 409 CREDENTIAL_RESET_REJECTED (not an outage)
+   *   other 5xx, network failure                      → 503 IDP_UNAVAILABLE
+   * Every failure is audited FAILURE with the provider's error code.
    */
   async sendCredentialReset(user: User, by: OperationActor): Promise<void> {
     if (user.status !== 'ACTIVE' || !user.keycloakSubject) throw new ConflictError('USER_NOT_ACTIVE', 'Only an active, provisioned user can reset credentials.');
@@ -336,11 +344,48 @@ export class UserProvisioningService {
       await this.idp.sendRequiredActionsEmail(user.keycloakSubject, actions);
     } catch (err) {
       const idpError = err instanceof IdentityProviderError ? err.code : 'UNAVAILABLE';
-      await this.audit.recordOutsideTransaction({ action: 'user.credential_reset', outcome: 'FAILURE', reasonCode: idpError === 'EMAIL_UNAVAILABLE' ? 'CREDENTIAL_EMAIL_UNAVAILABLE' : 'IDP_UNAVAILABLE', actor: by, resourceType: 'USER', resourceId: user.id, metadata: { actions, idpError } });
-      if (idpError === 'EMAIL_UNAVAILABLE') throw new DependencyUnavailableError('CREDENTIAL_EMAIL_UNAVAILABLE', 'The identity provider cannot send email (SMTP is not configured).');
+      const reasonCode = idpError === 'EMAIL_UNAVAILABLE' ? 'CREDENTIAL_EMAIL_UNAVAILABLE' : idpError === 'REJECTED' ? 'CREDENTIAL_RESET_REJECTED' : 'IDP_UNAVAILABLE';
+      await this.audit.recordOutsideTransaction({ action: 'user.credential_reset', outcome: 'FAILURE', reasonCode, actor: by, resourceType: 'USER', resourceId: user.id, metadata: { actions, idpError } });
+      if (idpError === 'EMAIL_UNAVAILABLE') throw new DependencyUnavailableError('CREDENTIAL_EMAIL_UNAVAILABLE', 'The identity provider could not send the email (no mail server is configured, or sending failed).');
+      if (idpError === 'REJECTED') throw new ConflictError('CREDENTIAL_RESET_REJECTED', 'The identity provider refused the request: the account has no email address or is disabled there. Run identity sync, then try again.');
       throw new DependencyUnavailableError('IDP_UNAVAILABLE', 'The identity provider is unavailable. Try again later.');
     }
     await this.audit.recordOutsideTransaction({ action: 'user.credential_reset', outcome: 'SUCCESS', actor: by, resourceType: 'USER', resourceId: user.id, metadata: { actions } });
+  }
+
+  // ── BL-P5-01: users whose Keycloak state may be out of step (Q-15 clarification, AS §2.6a) ──
+  //
+  // A user is out of sync when a `user.idp_sync_failed` row exists for them with no LATER
+  // `user.idp_sync` SUCCESS (the identity re-sync, endpoint or CLI). Internal service query on
+  // audit_events (abhilekh_app has SELECT); no route, no audit:read, no audit content returned:
+  // only user ids. Ordered by the audit row id (monotonic). Index: (resource_type, resource_id, id).
+
+  /** The subset of `userIds` that is out of sync. */
+  async idpSyncPendingFor(userIds: readonly string[]): Promise<Set<string>> {
+    if (!userIds.length) return new Set();
+    const rows = await this.prisma.client.$queryRaw<Array<{ id: string }>>`
+      SELECT DISTINCT f.resource_id AS id FROM audit_events f
+      WHERE f.resource_type = 'USER' AND f.resource_id = ANY(${[...userIds]}::text[]) AND f.action = 'user.idp_sync_failed'
+        AND NOT EXISTS (SELECT 1 FROM audit_events s WHERE s.resource_type = 'USER' AND s.resource_id = f.resource_id
+                        AND s.action = 'user.idp_sync' AND s.outcome = 'SUCCESS' AND s.id > f.id)`;
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** The user row (CLI sync-idp); 404 USER_NOT_FOUND when absent. */
+  async findUser(userId: string): Promise<User> {
+    const u = await this.prisma.client.user.findUnique({ where: { id: userId } });
+    if (!u) throw new NotVisibleError('USER_NOT_FOUND');
+    return u;
+  }
+
+  /** Every out-of-sync user (operator CLI `idp-out-of-sync` and `sync-idp --all`). */
+  async listOutOfSync(): Promise<Array<{ id: string; username: string; status: string }>> {
+    return this.prisma.client.$queryRaw<Array<{ id: string; username: string; status: string }>>`
+      SELECT u.id, u.username, u.status::text AS status FROM users u
+      WHERE EXISTS (SELECT 1 FROM audit_events f WHERE f.resource_type = 'USER' AND f.resource_id = u.id::text AND f.action = 'user.idp_sync_failed'
+        AND NOT EXISTS (SELECT 1 FROM audit_events s WHERE s.resource_type = 'USER' AND s.resource_id = f.resource_id
+                        AND s.action = 'user.idp_sync' AND s.outcome = 'SUCCESS' AND s.id > f.id))
+      ORDER BY u.username`;
   }
 
   // ── internals ─────────────────────────────────────────────────────────────

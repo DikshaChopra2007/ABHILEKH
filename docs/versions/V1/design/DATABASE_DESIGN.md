@@ -623,7 +623,7 @@ Indexes and uniqueness:
 | user_agent | varchar(512) | NULL | — | Truncated |
 | http_method | varchar(10) | NULL | — | |
 | route | varchar(255) | NULL | — | Route **template** (e.g. `/api/v1/documents/:documentId/content`), never the raw query string |
-| metadata | jsonb | NULL | — | Allow-listed keys only. CK `pg_column_size(metadata) <= 8192` |
+| metadata | jsonb | NULL | — | Allow-listed keys only. CK `pg_column_size(metadata) <= 32768` (8192 until migration `20261208000000_audit_metadata_size_limit`, approved 2026-12-08: complete department description values in `department.update`) |
 
 IX:
 - BRIN `(occurred_at)`

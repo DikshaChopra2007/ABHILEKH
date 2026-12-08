@@ -6,7 +6,11 @@
 - V1 infrastructure (Phase 3): complete.
 - **Backend foundation (Phase 4): implemented and verified.**
 - **Authentication and application users (Phase 5): implemented and verified. Accepted for the development environment on 2026-12-05**, subject to the corrections and decisions in §7; production readiness depends on the backlog in §8. The `/users` HTTP API waits for Phase 6.
-- **Departments and authorization (Phase 6): M1–M8 implemented and tested on the isolated test stack (2026-12-07); awaiting product-owner review; not committed.** Results, deviations and what is not yet verified (real-Keycloak checks B-KC, the end-to-end last-Super-Admin 409 and bootstrap success, which need a fresh isolated database) are in [`PHASE_6_REPORT.md`](versions/V1/PHASE_6_REPORT.md). The development database is still at the Phase 5 schema (migration not approved).
+- **Departments and authorization (Phase 6): M1–M8 implemented; final verification done on 2026-12-07, with follow-ups and the Unicode description fix on 2026-12-08 (report §16–§23); awaiting product-owner acceptance.**
+  - **Verified on the isolated test stack:** real-Keycloak B-KC-01…10 and B-KC6-01…06; bootstrap and last-Super-Admin tests on `abhilekh_phase6_sa_isolation_test`.
+  - **Fixes:** the corrections from the final audit (D-18 leaks, D-15 audit rows, `idpSyncPending`, credential-reset mapping) are in the working tree, **uncommitted**.
+  - **Development database:** still at the Phase 5 schema.
+  - **Details:** [`PHASE_6_FINAL_VERIFICATION_REPORT.md`](versions/V1/PHASE_6_FINAL_VERIFICATION_REPORT.md); the earlier milestone report is [`PHASE_6_REPORT.md`](versions/V1/PHASE_6_REPORT.md).The development database is still at the Phase 5 schema (migration not approved).
 - Not started: cases and documents (Phases 7–8), and the frontend.
 **Evidence:** [`INFRASTRUCTURE_VERIFICATION.md`](versions/V1/design/INFRASTRUCTURE_VERIFICATION.md) (test results), [`OBJECT_STORE_EVALUATION.md`](versions/V1/design/OBJECT_STORE_EVALUATION.md) (Q-06), [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md).
 
@@ -266,6 +270,22 @@ Nothing here affects the development acceptance. Code changes for these items ne
 
 Where a row below says otherwise, these targets govern.
 
+**Phase 6 outcome (final verification, 2026-12-07, follow-ups to 2026-12-08; [`PHASE_6_FINAL_VERIFICATION_REPORT.md`](versions/V1/PHASE_6_FINAL_VERIFICATION_REPORT.md)).** All of these are verified on the isolated test stack; the real test Keycloak is used where stated.
+
+| Item | Status | Evidence |
+|---|---|---|
+| BL-P5-01 | **Done.** Identity-sync endpoint; CLI `sync-idp --user-id/--all` and `idp-out-of-sync`; `idpSyncPending` derived from audit on every read | T-ACC-04, B-KC6-01/04/05, T-SA-09 |
+| BL-P5-02 (D-12a) | **Done.** A token without `sid` gets 401 `AUTH_TOKEN_INVALID` | B-AUTH-03 (no, empty, oversized and non-string `sid`) |
+| BL-P5-03 (D-12b) | **Done.** Link only when username and email match | B-KC-06/07, B-KC6-03 |
+| BL-P5-05 | **Done.** Session looked up by id alone; another user's session gets 403 `SESSION_ENDED` | B-AUTH-08b |
+| BL-P5-09 | **Done.** Real Keycloak unreachable during deactivate and activate | B-KC6-05 |
+| BL-P5-10 | **Done.** Two concurrent deactivations of one user: one succeeds, one audit row | T-ACC-03 |
+| BL-P5-11 | **Done.** CLI `deactivate`/`activate`, conflicts, PENDING target | B-KC6-06, T-ACC-02 |
+| BL-P5-12 (endpoint only) | **Done**, except the success path. Credential-reset endpoint with real Keycloak error mapping | B-KC6-02, T-ACC-05 |
+| BL-P5-14 | **Done.** Each Phase 6 and B-AUTH test file deactivates the synthetic users it created | `cleanupSyntheticUsers` in `test/support/fixtures.ts` |
+
+The credential-reset **success** path needs SMTP and stays with BL-P5-12 in Phase 10.
+
 | ID | Type | Item | Priority | Target |
 |---|---|---|---|---|
 | BL-P5-01 | Security | **No re-sync after a failed Keycloak update.** If the Keycloak step of deactivate or activate fails after retries, a `user.idp_sync_failed` audit row is written and the database status still governs ABHILEKH access. However, no operation re-applies the Keycloak state: re-running deactivate returns `ALREADY_DEACTIVATED`. A deactivated user's Keycloak account can stay enabled, and a reactivated user can stay unable to sign in, until fixed by hand. Add an idempotent "sync identity provider" operation (CLI and later the `/users` API) and a check that lists users whose latest sync failed | **Production blocker** | Phase 6 |
@@ -282,3 +302,9 @@ Where a row below says otherwise, these targets govern.
 | BL-P5-12 | Feature + test | **Q-16 production onboarding.** SMTP configuration, the Keycloak execute-actions email (`UPDATE_PASSWORD`, plus `CONFIGURE_TOTP` for MFA-required roles) with a bounded link lifespan, and the `credential-reset` endpoint (API_DESIGN). Production onboarding is not possible until this exists | **Production blocker** | Phase 6 (endpoint) / Phase 10 (SMTP) |
 | BL-P5-13 | Test | **T-INT-11 strictness.** It now accepts any migration folder in the repository; an unexpected table still fails. Consider pinning the expected migration list | Low | Phase 10 |
 | BL-P5-14 | Test hygiene | **Tests leave users ACTIVE.** B-AUTH tests leave their `t-auth-*` users ACTIVE (33 today). They should deactivate them through the service at the end, like B-KC | Low | Phase 6 |
+
+**Phase 6 backlog (recorded at the final closure review, 2026-12-08; report §23):**
+
+| ID | Type | Item | Priority | Target |
+|---|---|---|---|---|
+| BL-P6-01 | Validation | **Variation-selector length gap on text fields other than the department description.** `@MaxLength` (validator.js) does not count U+FE0E/U+FE0F, while `VARCHAR(n)` does. Affected: department `name` (200); `reason` of department deactivate and reactivate, membership end, user deactivate and activate, and role revoke (500); user `fullName` (200), `designation` (120), `serviceNumber` (64). Input such as `'❤️' × 101` passes validation, PostgreSQL refuses it (22001, Prisma P2000, not mapped), and the API answers **500 `INTERNAL_ERROR`** instead of 400 `VALIDATION_FAILED`. The transaction rolls back and no Keycloak call is made, so nothing is partially written. Confirmed by layer probes and by the same path on the description before its fix; not covered by a per-field e2e test. Fix: apply the existing `@MaxCodePoints(n)` to these fields, with tests. Email is unaffected (`@IsEmail` rejects such input); search `q` is not stored | Low | Phase 10 |

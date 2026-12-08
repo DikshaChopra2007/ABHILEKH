@@ -5,6 +5,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
 import { SearchQueryDto } from '../../platform/common/http/paging';
 import { ROLE_CODES } from '../../security/authorization/roles';
+import { MaxCodePoints } from '../../platform/common/validation/max-code-points';
 
 const NOT_BLANK = /\S/;
 
@@ -17,8 +18,9 @@ export class CreateDepartmentDto {
   @IsString() @MinLength(1) @MaxLength(200) @Matches(NOT_BLANK)
   name!: string;
 
+  // Counted in code points, as VARCHAR(2000) counts them (max-code-points.ts).
   @ApiPropertyOptional({ maxLength: 2000 })
-  @IsOptional() @IsString() @MaxLength(2000)
+  @IsOptional() @IsString() @MaxCodePoints(2000)
   description?: string;
 }
 
@@ -28,7 +30,7 @@ export class UpdateDepartmentDto {
   name?: string;
 
   @ApiPropertyOptional({ maxLength: 2000, nullable: true, type: String })
-  @IsOptional() @IsString() @MaxLength(2000)
+  @IsOptional() @IsString() @MaxCodePoints(2000)
   description?: string | null;
 }
 

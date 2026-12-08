@@ -88,7 +88,10 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     }
     if (req.method === 'POST' && seg[2] === 'logout') { kc.logouts.push(u.id); return json(res, 204); }
     if (req.method === 'PUT' && seg[2] === 'execute-actions-email') {
-      if (!kc.smtp) return json(res, 500, { errorMessage: 'Failed to send execute actions email' });
+      // Answers as Keycloak 26.8.2 does (characterised on the test realm, 2026-12-07).
+      if (!u.email) return json(res, 400, { errorMessage: 'User email missing' });
+      if (!u.enabled) return json(res, 400, { errorMessage: 'User is disabled' });
+      if (!kc.smtp) return json(res, 500, { errorMessage: "Failed to send execute actions email: Invalid sender address 'null'" });
       kc.emails.push({ userId: u.id, actions: (await readBody(req)) as string[] });
       return json(res, 204);
     }

@@ -50,6 +50,11 @@ const RUNNER_ESTIMATE_MiB = 768; // test runner estimate; measured in M1 Part A
 const HOST_RESERVE_MiB = 512;
 const DEV_PORTS = new Set(['5432', '8080', '9000', '3310']);
 const TEST_DBS = new Set(['abhilekh_phase6_migration_test', 'abhilekh_phase6_migration_shadow']);
+// Approved 2026-12-07 (Phase 6 final verification): a SEPARATE database on the same test server for
+// the bootstrap and last-Super-Admin tests, which need a database with no ACTIVE or PENDING Super
+// Admin. Used ONLY by the suites marked `target: 'sa-isolation'`; never named in .env.test. Created by
+// `create-sa-isolation-db --confirm`; never dropped by this tool (dropping needs separate approval).
+const SA_ISOLATION_DB = 'abhilekh_phase6_sa_isolation_test';
 const ISSUER = 'http://localhost:8081/realms/abhilekh-test';
 
 // Variables only the containers use: never passed to a test process (§3).
@@ -81,6 +86,11 @@ const SUITES = {
   // Phase 6+ authorization e2e files only (test PostgreSQL + fake issuer): the quick loop while developing.
   'backend-e2e-phase6': { cwd: 'backend', pre: ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], args: ['--enable-source-maps', '--test', '--test-concurrency=1', 'build/test/e2e/phase6-*.e2e.test.js'], needs: 'db' },
   'backend-e2e': { cwd: 'backend', pre: ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], args: ['--enable-source-maps', '--test', '--test-concurrency=1', 'build/test/e2e/*.test.js'], needs: 'full' },
+  // SA-isolation database (approved 2026-12-07): migrate it, check it, and run the bootstrap and
+  // last-Super-Admin tests there. The test file refuses to run against any other database.
+  'sa-isolation-migrate-deploy': { cwd: 'database', pre: ['scripts/guard-migration.mjs'], args: ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], needs: 'db', target: 'sa-isolation' },
+  'sa-isolation-migrate-status': { cwd: 'database', args: ['node_modules/prisma/build/index.js', 'migrate', 'status'], needs: 'db', target: 'sa-isolation' },
+  'backend-e2e-sa-isolation': { cwd: 'backend', pre: ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], args: ['--enable-source-maps', '--test', '--test-concurrency=1', 'build/test/e2e-isolated/*.test.js'], needs: 'full', target: 'sa-isolation' },
 };
 
 // ---------------------------------------------------------------------------
@@ -300,6 +310,43 @@ async function resetIdp(args) {
   process.exit(ok ? 0 : 1);
 }
 
+/**
+ * Creates the SA-isolation database on the RUNNING test server (approved 2026-12-07), with exactly
+ * the ownership and privileges the test-init script gives abhilekh_phase6_migration_test. Idempotent:
+ * an existing database is left as it is. Drops nothing. Then apply the migrations with
+ * `run sa-isolation-migrate-deploy`.
+ */
+async function createSaIsolationDb(args) {
+  requireConfirm(args, 'create-sa-isolation-db');
+  const ps = docker([...COMPOSE, 'ps', '--status', 'running', '--services']);
+  if (!ps.stdout.split(/\r?\n/).includes('postgres-test')) { out('Refused: postgres-test is not running (start it with: up db --confirm).'); process.exit(1); }
+  // String.raw keeps the psql backslash commands (\gset, \if, \gexec, \connect) intact.
+  const sql = String.raw`
+SELECT current_setting('cluster_name') = 'abhilekh-test' AS marker \gset
+\if :marker
+\else
+  \echo 'REFUSED: not the test server (cluster_name)'
+  \quit 3
+\endif
+SELECT 'CREATE DATABASE ${SA_ISOLATION_DB} OWNER abhilekh_owner ENCODING ''UTF8'''
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '${SA_ISOLATION_DB}')\gexec
+REVOKE ALL ON DATABASE ${SA_ISOLATION_DB} FROM PUBLIC;
+GRANT CONNECT ON DATABASE ${SA_ISOLATION_DB} TO abhilekh_app;
+\connect ${SA_ISOLATION_DB}
+ALTER SCHEMA public OWNER TO abhilekh_owner;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO abhilekh_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE abhilekh_owner IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO abhilekh_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE abhilekh_owner IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO abhilekh_app;
+SELECT current_database() AS db, current_setting('cluster_name') AS cluster;
+`;
+  const r = docker([...COMPOSE, 'exec', '-T', 'postgres-test', 'sh', '-c', 'PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 --no-psqlrc -U "$POSTGRES_USER" -d "$POSTGRES_DB"'], { input: sql });
+  out(r.stdout.trim());
+  if (r.status !== 0) { out(r.stderr.trim()); process.exit(1); }
+  out(`\nDatabase ${SA_ISOLATION_DB} is present on the test server. Next: node tools/test-stack/test-stack.mjs run sa-isolation-migrate-deploy`);
+  process.exit(0);
+}
+
 /** The clean test environment (G-6): OS allow-list + .env.test, minus container-only keys. */
 function testEnv(env) {
   const e = { ...osEnv() };
@@ -321,12 +368,40 @@ async function run(suiteName) {
   if (probs.length) { out(`Refused: .env.test configuration: ${probs.join('; ')}`); process.exit(1); }
   const cwd = path.join(ROOT, suite.cwd);
   const childEnv = testEnv(env);
+  if (suite.target === 'sa-isolation') {
+    // Same server, roles and passwords; only the database changes. The backend preflight, the
+    // migration guard and the test file each re-check this pairing before connecting.
+    const owner = encodeURIComponent(env.ABHILEKH_OWNER_PASSWORD);
+    childEnv.ABHILEKH_TEST_TARGET = 'sa-isolation';
+    childEnv.ABHILEKH_DB_NAME = SA_ISOLATION_DB;
+    childEnv.MIGRATE_DATABASE_URL = `postgresql://abhilekh_owner:${owner}@${env.POSTGRES_HOST}:${env.POSTGRES_PORT}/${SA_ISOLATION_DB}`;
+  }
+  // Log retention (final verification, 2026-12-07): the complete, unfiltered output of every run is
+  // also written to tools/test-stack/logs/<suite>-<timestamp>.log (git-ignored), synchronously, so a
+  // native crash of a test process (for example the Node-on-Windows libuv abort) never loses it.
+  const logDir = path.join(ROOT, 'tools', 'test-stack', 'logs');
+  fs.mkdirSync(logDir, { recursive: true });
+  const logFile = path.join(logDir, `${suiteName}-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
+  const fd = fs.openSync(logFile, 'a');
+  const record = (text) => fs.writeSync(fd, text);
+  record(`# suite ${suiteName}; node ${process.version}; started ${new Date().toISOString()}
+`);
   const exec = (args) => new Promise((resolve) => {
-    const c = spawn(process.execPath, args, { cwd, env: childEnv, stdio: 'inherit' });
-    c.on('exit', (code) => resolve(code ?? 1));
+    const c = spawn(process.execPath, args, { cwd, env: childEnv, stdio: ['inherit', 'pipe', 'pipe'] });
+    c.stdout.on('data', (d) => { record(d); process.stdout.write(d); });
+    c.stderr.on('data', (d) => { record(d); process.stderr.write(d); });
+    c.on('close', (code, signal) => {
+      record(`
+# ${path.basename(args[args.length - 1])}: exit code ${code}${signal ? `, signal ${signal}` : ''}
+`);
+      resolve(code ?? 1);
+    });
   });
-  if (suite.pre) { const code = await exec(suite.pre); if (code !== 0) process.exit(code); }
-  process.exit(await exec(suite.args));
+  const finish = (code) => { record(`# finished ${new Date().toISOString()}; exit ${code}
+`); fs.closeSync(fd); out(`
+Full log: ${path.relative(ROOT, logFile)}`); process.exit(code); };
+  if (suite.pre) { const code = await exec(suite.pre); if (code !== 0) finish(code); }
+  finish(await exec(suite.args));
 }
 
 // ---------------------------------------------------------------------------
@@ -344,8 +419,9 @@ const [cmd, ...rest] = process.argv.slice(2);
     }
     case 'reset-idp': await resetIdp(rest); break;
     case 'run': await run(rest[0]); break;
+    case 'create-sa-isolation-db': await createSaIsolationDb(rest); break;
     default:
-      out('usage: node tools/test-stack/test-stack.mjs check [db|full] | up db|full --confirm | status | stop --confirm | reset-idp --confirm | run <suite>');
+      out('usage: node tools/test-stack/test-stack.mjs check [db|full] | up db|full --confirm | status | stop --confirm | reset-idp --confirm | create-sa-isolation-db --confirm | run <suite>');
       process.exit(cmd ? 2 : 0);
   }
 }

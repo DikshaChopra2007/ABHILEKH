@@ -201,3 +201,35 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
    - automated encrypted backups (procedure only).
 6. **DOC-006** (and SCOPE / PRD wording) names MinIO; the approved direction (Q-06 Option D) is S3-compatible storage from a provider still to be selected. The requirement wording is **not** edited until the product owner approves the amendment (**Q-33**).
 7. **Object-store provider not yet selected (Q-06):** T-STORE-01…12 define the acceptance bar; P3 object-store work and P8 cannot complete until a provider passes them and is approved.
+
+## 10. Phase 6 acceptance results (final verification, 2026-12-07)
+
+This section adds the "Acceptance result" column (REQUIREMENTS §11) for the requirements assigned to Phase 6. It records results only from tests that were actually run.
+- **Logs:** `tools/test-stack/logs/` (git-ignored, complete output).
+- **Run:** see TESTING_STRATEGY §13.
+- **Meaning:** PASSED is green on the isolated test stack. NOT RUN (later phase) is scheduled for Phase 7–10 and is no Phase 6 gap.
+
+| ID | Phase 6 tests run | Acceptance result |
+|---|---|---|
+| AUTH-003 | B-KC-01/06/07, B-KC6-03, T-USER-E01/E03, T-SA-01/04 | PASSED (P6 regression of P5; D-12b) |
+| AUTH-004 | T-USER-E06, T-DEPT-E08, B-KC-04, B-KC6-05/06, T-ACC-02/03, T-SA-03/07 | PASSED |
+| AUTH-008 | T-USER-E05, T-USER-E04 (D-18 `primaryDepartmentId`), T-ACC-07 | PASSED |
+| DEPT-001 | T-DEPT-E01, T-DEPT-E03, T-MATRIX-E | PASSED |
+| DEPT-002 | T-DEPT-E02, T-DEPT-E02b…E02f (description before/after audit; Unicode code-point validation; audit-failure rollback), B-AUD-U01…U09 | PASSED |
+| DEPT-003 | T-DEPT-E04/E05/E08, T-ACC-01, T-DB Phase 6 schema tests (history, G-1…G-3) | PASSED |
+| DEPT-004 | T-USER-E01/E04, T-DEPT-E05/E06, T-ACC-06/08, T-MATRIX-E | PASSED |
+| DEPT-005 | T-AUTHZ-E01…E06, T-MATRIX-E, T-ACC-06 | PASSED for P6; case eligibility NOT RUN (P7) |
+| DEPT-006 | T-DEPT-E07 | PASSED for P6; case and document part NOT RUN (P7/P8) |
+| RBAC-001 | T-AUTHZ-U20 (startup role check), T-USER-E09 | PASSED |
+| RBAC-002 | T-ROLE-E01/E02, T-DEPT-E05 | PASSED |
+| RBAC-003 | T-AUTHZ-20 (every route), T-MATRIX-E (189 answers) | PASSED |
+| RBAC-006 | T-ROLE-E01/E02, T-USER-E01/E02/E05/E06, T-DEPT-E06, T-AUTHZ-U22a–d, T-SA-02/03/06/07/08 | PASSED |
+| RBAC-007 | T-AUTHZ-20, T-AUTHZ-E03, T-MATRIX-E | PASSED |
+| RBAC-008 | T-ROLE-E01, T-DEPT-E05/E08, T-ACC-01 | PASSED |
+| AUD-008 | T-AUTHZ-U03, T-MATRIX-E (AUDITOR refused everywhere but `/me`, `/roles`) | PASSED for P6 (role and permission); audit API NOT RUN (P9) |
+| API-004 | T-AUTHZ-20, B-AUTH-01…13 | PASSED |
+| NFR-SEC-004 | T-DB-07/09/10 (DB roles), T-MATRIX-E | PASSED for P6; object-store parts NOT RUN (P8) |
+
+**Phase 6 items not verified** (see PHASE_6_FINAL_VERIFICATION_REPORT.md):
+- the credential-reset success path, which needs SMTP (BL-P5-12, Phase 10);
+- the open LOW decisions listed in that report.

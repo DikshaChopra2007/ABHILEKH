@@ -123,6 +123,13 @@ All responses send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` 
 Common user response (`UserDto`):
 `{ id, username, email, fullName, designation, serviceNumber, status, statusReason, primaryDepartmentId, createdAt, updatedAt, rowVersion, idpSyncPending }`.
 
+*Phase 6 final verification (approved 2026-12-07; tests T-USER-E04, T-ACC-04, B-KC6-01/05):*
+- **`idpSyncPending`** is always present, as a boolean, on every user response: list, view and mutations.
+  - **Reads:** it is derived from the audit trail (BL-P5-01; no new column). It is `true` when the user's latest `user.idp_sync_failed` row has no later successful `user.idp_sync` row.
+  - **Mutations:** it is `true` if this operation could not update Keycloak **or** the derived value is `true`.
+  - **Repair:** use `POST /users/{id}/identity-sync`, or the CLI `users sync-idp --user-id <id> | --all`. CLI `users idp-out-of-sync` lists the affected users.
+- **`primaryDepartmentId`** (D-18) is shown to a caller with `user:read` everywhere (Super Admin), or when it is one of the caller's administered departments. Otherwise it is `null`, so a Department Admin never learns of a membership outside their departments.
+
 | Method | Route | Purpose | Permission (scope) |
 |---|---|---|---|
 | GET | `/users` | List users | `user:read` — SA all; DA users with an ACTIVE membership in a department they administer. **AUDITOR: none** (D-2b) |
@@ -146,6 +153,7 @@ Common user response (`UserDto`):
 
 - Query: `q` (username, fullName, email), `departmentId`, `status`, `role`, `limit`, `offset`, `sort` ∈ {`username`, `fullName`, `createdAt`}.
 - 200: paged `UserDto[]`.
+- **`departmentId` filter (D-18, approved 2026-12-07):** a Department Admin may filter only by a department they administer. Any other id, whether it exists or not, gives 404 `DEPARTMENT_NOT_FOUND` and an audited `user.read` DENIED row (`NOT_VISIBLE`). The filter can therefore not be used to learn other departments' memberships. A Super Admin may filter by any department.
 
 **POST `/users`**
 
@@ -190,15 +198,30 @@ Common user response (`UserDto`):
 
 **POST `/users/{userId}/provisioning/retry`**
 
-- Completes a pending provisioning (Phase 5 behaviour). **D-12b (approved 2026-12-07):** an existing Keycloak account is linked only when **both** its username and email match the ABHILEKH user; otherwise the user stays `PENDING_PROVISIONING` and the mismatch is audited. Retry adds no membership or role. Authorization: SA, or a DA under P-14; a platform-only PENDING user → SA only.
+- Completes a pending provisioning (Phase 5 behaviour). **D-12b (approved 2026-12-07):** an existing Keycloak account is linked only when **both** its username and email match the ABHILEKH user; otherwise the user stays `PENDING_PROVISIONING` and the mismatch is audited. Retry adds no membership or role. Authorization: SA, or a DA under P-14; a platform-only PENDING user → SA only. **Responses:** 200 `UserDto` when the user is now ACTIVE; 202 `UserDto` (`idpSyncPending: true`) when Keycloak is still unavailable and the user stays PENDING; 409 `NOT_PENDING_PROVISIONING` (unaudited) for a user who is not pending.
 
 **POST `/users/{userId}/credential-reset`**
 
 - Sends the Keycloak `UPDATE_PASSWORD` required-actions email (D-12; `CONFIGURE_TOTP` waits for SEC-MFA, D-9). Without SMTP configured: a clear error, *(proposed name)* 503 `CREDENTIAL_EMAIL_UNAVAILABLE`, audited FAILURE.
+- *Implemented contract (Phase 6, C-2, approved 2026-12-07; verified against Keycloak 26.8.2 in B-KC6-02):*
+
+  | Outcome | Response | Audit |
+  |---|---|---|
+  | Email sent | 202 `{ requested: true, actions: ["UPDATE_PASSWORD"] }` | SUCCESS |
+  | Keycloak could not send the email (no mail server, or sending failed; Keycloak answers 500 "Failed to send execute actions email") | 503 `CREDENTIAL_EMAIL_UNAVAILABLE` | FAILURE |
+  | Keycloak refused the request (400: the account has no email or is disabled there) | 409 `CREDENTIAL_RESET_REJECTED`, with advice to run identity sync | FAILURE |
+  | Keycloak unreachable, or any other error | 503 `IDP_UNAVAILABLE` | FAILURE |
+  | Target not ACTIVE | 409 `USER_NOT_ACTIVE`, unaudited (a state conflict) | none |
+
+  No configuration flag was added. The 202 success path needs SMTP (Phase 10), so it is **not yet verified against a real mail server**.
 
 **POST `/users/{userId}/identity-sync`** (Phase 6, BL-P5-01)
 
 - Re-applies the user's enabled state and email to Keycloak; idempotent. 200. Audited `user.idp_sync`.
+- The CLI equivalents (BL-P5-01, Phase 6) are:
+  - `node build/src/cli/users.js idp-out-of-sync` lists the users whose `idpSyncPending` is true;
+  - `node build/src/cli/users.js sync-idp --user-id <uuid> | --all` re-syncs them, and exits 1 if any sync failed.
+- **State conflicts are not audited (decision 2026-12-07):** these "already in that state" answers write no audit row: `ALREADY_ACTIVE`, `ALREADY_DEACTIVATED`, department `ALREADY_ACTIVE` / `ALREADY_INACTIVE`, `USER_NOT_ACTIVE`, `NOT_PENDING_PROVISIONING`, identity-sync `NOT_ACTIVE` for a user with no Keycloak account yet, and (decision 2026-12-07, second part) `MEMBERSHIP_ALREADY_ACTIVE` and `ROLE_ALREADY_ACTIVE`, and (decision 2026-12-08) `MEMBERSHIP_NOT_ACTIVE` (membership already ended) and `ALREADY_REVOKED` (role already revoked). Policy refusals stay audited DENIED; for example, a PENDING target gives `NOT_ACTIVE` / `NOT_DEACTIVATED`.
 
 **POST `/users/{userId}/role-assignments`**
 
@@ -247,7 +270,7 @@ Common user response (`UserDto`):
 
 A Department Admin creates memberships only by provisioning a new user into their own department (`POST /users`, D-5). A DA can't end the membership of a user who holds SA, AUD or DA anywhere (403 `TARGET_IS_ADMINISTRATOR`). The membership must belong to the department in the URL, else 404.
 
-- Validation: `code` matches `^[A-Z][A-Z0-9]{1,15}$`; `name` 1–200 characters.
+- Validation: `code` matches `^[A-Z][A-Z0-9]{1,15}$`; `name` 1–200 characters; `description` at most 2000 characters, counted as **Unicode code points** (the way PostgreSQL `VARCHAR(2000)` counts them): an emoji, a CJK Ext-B character or a Devanagari letter is one character each, and an emoji's variation selector (U+FE0F) is a character of its own. A longer value → 400 `VALIDATION_FAILED`, field code `MAX_LENGTH` (Unicode defect fix, 2026-12-08).
 - Errors:
   - 409 `DEPARTMENT_CODE_TAKEN` / `DEPARTMENT_NAME_TAKEN`
   - 409 `DEPARTMENT_INACTIVE` (adding members; D-17)

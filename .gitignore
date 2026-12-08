@@ -19,6 +19,8 @@ coverage/
 
 # Logs and OS / editor files
 *.log
+# Full suite logs written by tools/test-stack/test-stack.mjs run
+tools/test-stack/logs/
 npm-debug.log*
 .DS_Store
 Thumbs.db

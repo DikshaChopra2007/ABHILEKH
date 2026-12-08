@@ -12,7 +12,7 @@ import { startApp, testConfig } from '../support/test-app';
 const CLOSED = 'http://127.0.0.1:1';
 
 test('B-DEP-01 the backend connects to PostgreSQL as abhilekh_app (not the owner, not a superuser)', async () => {
-  const s = await startApp();
+  const s = await startApp(testConfig());
   try {
     const prisma = s.app.get(PrismaService);
     const [row] = await prisma.client.$queryRaw<Array<{ who: string; superuser: boolean; db: string }>>`

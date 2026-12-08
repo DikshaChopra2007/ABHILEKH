@@ -77,8 +77,9 @@ export class KeycloakAdminClient implements IdentityProviderPort {
   async sendRequiredActionsEmail(idpUserId: string, actions: string[]): Promise<void> {
     const res = await this.call('PUT', `/users/${encodeURIComponent(idpUserId)}/execute-actions-email`, actions);
     if (res.status === 404) throw new IdentityProviderError('NOT_FOUND', 404);
-    // Keycloak answers 500 "Failed to send execute actions email" when no SMTP server is
-    // configured for the realm. The body is read for that one message and never logged.
+    // Keycloak 26.8.2 answers 500 "Failed to send execute actions email: …" when the realm has no
+    // mail server or sending fails (verified on the test realm, 2026-12-07). The body is read for
+    // that one message and never logged. 400s (no email, user disabled) fall through to REJECTED.
     if (res.status === 500) {
       const body = await res.text().catch(() => '');
       if (/failed to send/i.test(body)) throw new IdentityProviderError('EMAIL_UNAVAILABLE', 500);

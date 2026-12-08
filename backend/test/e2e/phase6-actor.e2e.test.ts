@@ -16,8 +16,8 @@ import { PrismaService } from '../../src/platform/database/prisma.service';
 import { RequirePermission } from '../../src/security/authorization/require-permission.decorator';
 import { countActiveSuperAdmins, takeSuperAdminLock } from '../../src/security/authorization/super-admin-lock';
 import { startFakeIssuer, type FakeIssuer } from '../support/fake-issuer';
-import { fixtures } from '../support/fixtures';
-import { startApp, testConfig, type RunningApp } from '../support/test-app';
+import { cleanupSyntheticUsers, fixtures } from '../support/fixtures';
+import { ensureTestEnvironment, startApp, testConfig, type RunningApp } from '../support/test-app';
 
 // TEST-ONLY routes exercising the guard. Not public; never part of the application.
 @Controller({ path: '__authz', version: '1' })
@@ -46,12 +46,16 @@ let db: PrismaService['client'];
 let fx: ReturnType<typeof fixtures>;
 
 test.before(async () => {
+  await ensureTestEnvironment(); // marker check + stubs before anything connects (test-environment.ts)
   fake = await startFakeIssuer();
   s = await startApp(testConfig({ OIDC_ISSUER: fake.issuer, HEALTH_STARTUP_GRACE_MS: '0' }), [AuthzProbeModule]);
   db = s.app.get(PrismaService).client;
   fx = fixtures(db);
 });
-test.after(async () => { await s.close(); await fake.close(); });
+test.after(async () => {
+  if (db) await cleanupSyntheticUsers(db); // BL-P5-14
+  await s.close(); await fake.close();
+});
 
 async function call(sub: string, path: string, init: { method?: string; body?: unknown; claims?: Record<string, unknown> } = {}) {
   const token = await fake.token({ sub, ...init.claims });

@@ -74,8 +74,22 @@ test('T-DB-07b a client-supplied occurred_at is overwritten with the server time
 test('T-DB-08 CHECK constraints reject invalid audit rows', async () => {
   assert.equal((await sqlError(app, `insert into audit_events (actor_type, action, outcome) values ('USER','NotAnAction','SUCCESS')`)).code, '23514');
   assert.equal((await sqlError(app, `insert into audit_events (actor_type, actor_user_id, action, outcome) values ('SYSTEM', gen_random_uuid(), 'a.b','SUCCESS')`)).code, '23514');
-  const big = JSON.stringify({ blob: 'x'.repeat(20000) });
+  // Above the metadata size limit (32768 bytes since 20261208000000_audit_metadata_size_limit).
+  const big = JSON.stringify({ blob: 'x'.repeat(40000) });
   assert.equal((await sqlError(app, `insert into audit_events (actor_type, action, outcome, metadata) values ('USER','a.b','SUCCESS', $1::jsonb)`, [big])).code, '23514');
+});
+
+test('T-DB-30 audit metadata size limit is 32768 bytes (approved 2026-12-08): the largest department.update metadata fits, more is refused', async () => {
+  const { rows: [c] } = await owner.query(`select pg_get_constraintdef(oid) as def from pg_constraint where conrelid = 'audit_events'::regclass and conname = 'audit_events_metadata_size_ck'`);
+  assert.equal(c.def, 'CHECK ((pg_column_size(metadata) <= 32768))');
+  // Worst case of department.update: two 2000-character descriptions and two 200-character names
+  // in 4-byte UTF-8 characters (about 17.3 KB; it exceeded the former 8192-byte limit).
+  const worst = JSON.stringify({ fields: ['name', 'description'], nameBefore: '😀'.repeat(200), nameAfter: '😀'.repeat(200), descriptionBefore: '😀'.repeat(2000), descriptionAfter: '😀'.repeat(2000) });
+  const { rows: [r] } = await app.query(`insert into audit_events (actor_type, action, outcome, resource_type, resource_id, metadata) values ('SYSTEM', 'test.metadata_size', 'SUCCESS', 'TEST', 't-db-30', $1::jsonb) returning pg_column_size(metadata) as size`, [worst]);
+  assert.ok(r.size > 8192 && r.size <= 32768, `stored metadata size ${r.size}`);
+  // Just over the limit is still refused (23514 check_violation).
+  const over = JSON.stringify({ blob: 'x'.repeat(32800) });
+  assert.equal((await sqlError(app, `insert into audit_events (actor_type, action, outcome, metadata) values ('USER','a.b','SUCCESS', $1::jsonb)`, [over])).code, '23514');
 });
 
 test('T-DB-09 even the owner is stopped by the append-only triggers', async () => {

@@ -20,19 +20,23 @@ import { REQUIRED_PERMISSION, type PermissionRequirement } from '../../src/secur
 import { isPermission, scopeOf } from '../../src/security/authorization/permissions';
 import type { RoleCode } from '../../src/security/authorization/roles';
 import { startFakeIssuer, type FakeIssuer } from '../support/fake-issuer';
-import { fixtures, type FxUser } from '../support/fixtures';
-import { startApp, testConfig, type RunningApp } from '../support/test-app';
+import { cleanupSyntheticUsers, fixtures, type FxUser } from '../support/fixtures';
+import { ensureTestEnvironment, startApp, testConfig, type RunningApp } from '../support/test-app';
 
 let fake: FakeIssuer;
 let s: RunningApp;
 let db: PrismaService['client'];
 
 test.before(async () => {
+  await ensureTestEnvironment(); // marker check + stubs before anything connects (test-environment.ts)
   fake = await startFakeIssuer();
   s = await startApp(testConfig({ OIDC_ISSUER: fake.issuer, HEALTH_STARTUP_GRACE_MS: '0' }));
   db = s.app.get(PrismaService).client;
 });
-test.after(async () => { await s.close(); await fake.close(); });
+test.after(async () => {
+  if (db) await cleanupSyntheticUsers(db); // BL-P5-14
+  await s.close(); await fake.close();
+});
 
 test('T-AUTHZ-20 every application route is @Public() or declares one known permission (+ audit action unless SELF)', () => {
   const routes: string[] = [];

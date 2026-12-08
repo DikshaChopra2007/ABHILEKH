@@ -26,7 +26,7 @@
 - **Real Keycloak e2e:** a **separate test realm** (`abhilekh-test`) with a test-only client that has Direct Access Grants enabled, so scripts can obtain tokens without a browser. This client **must never exist in the `abhilekh` realm**. A configuration test asserts that the production realm export has no client with direct access grants.
 - **Data:** factories create users, departments, memberships, roles, cases and documents. Between suites the DB is reset with `TRUNCATE ... RESTART IDENTITY` using **owner** credentials (the app role cannot truncate, by design). Each suite uses unique bucket prefixes.
 - **Fault injection:** port adapters (`ObjectStoragePort`, `MalwareScannerPort`, `IdentityProviderPort`) are swapped in tests for fault-injecting decorators (fail on call N, fail mid-stream, delay). For DB-commit failure, a Jest spy on `TransactionRunner` throws after the storage copy.
-- **Phase 6 isolated test environment (design APPROVED 2026-12-07, not created):** Phase 6 database, migration and backend-integration tests run only on a separate test stack: Compose project `abhilekh-test` with its own PostgreSQL server (`127.0.0.1:5433`; databases `abhilekh_phase6_migration_test` and shadow `abhilekh_phase6_migration_shadow`) and its own Keycloak (`127.0.0.1:8081`, realm `abhilekh-test`, test-only secrets). Test processes load `.env.test`, never the root `.env`, and run a preflight (server marker, database allow-list, explicit Prisma URLs, issuer) before any operation. Real-Keycloak tests (B-KC) create and delete users only in `abhilekh-test`; nothing is created in or deleted from the development realm. Resets of the test database happen only with an explicit per-run opt-in and the product owner's go-ahead; the `TRUNCATE` reset above applies only on the test server. The backend's object-store and ClamAV readiness checks run against in-process protocol stubs (`SCAN_MODE` stays `required`), so no test contacts the development object store or ClamAV. The test stack is started only through a launcher that refuses when memory is insufficient. Runner: `node:test` (B-06, accepted deviation, proposal §12.2). Design: [PHASE_6_TEST_ISOLATION_DESIGN.md](PHASE_6_TEST_ISOLATION_DESIGN.md).
+- **Phase 6 isolated test environment (design APPROVED 2026-12-07; created and in use, see §13):** Phase 6 database, migration and backend-integration tests run only on a separate test stack: Compose project `abhilekh-test` with its own PostgreSQL server (`127.0.0.1:5433`; databases `abhilekh_phase6_migration_test` and shadow `abhilekh_phase6_migration_shadow`) and its own Keycloak (`127.0.0.1:8081`, realm `abhilekh-test`, test-only secrets). Test processes load `.env.test`, never the root `.env`, and run a preflight (server marker, database allow-list, explicit Prisma URLs, issuer) before any operation. Real-Keycloak tests (B-KC) create and delete users only in `abhilekh-test`; nothing is created in or deleted from the development realm. Resets of the test database happen only with an explicit per-run opt-in and the product owner's go-ahead; the `TRUNCATE` reset above applies only on the test server. The backend's object-store and ClamAV readiness checks run against in-process protocol stubs (`SCAN_MODE` stays `required`), so no test contacts the development object store or ClamAV. The test stack is started only through a launcher that refuses when memory is insufficient. Runner: `node:test` (B-06, accepted deviation, proposal §12.2). Design: [PHASE_6_TEST_ISOLATION_DESIGN.md](PHASE_6_TEST_ISOLATION_DESIGN.md).
 - **Coverage gates [proposal]:** 80% lines overall; **95% lines/branches for `security/authorization` and `security/audit`**; 100% of permission-matrix cells asserted.
 
 ## 3. Unit tests (highlights)
@@ -45,7 +45,7 @@
 
 ## 4. Database tests
 
-**Phase 6 (design APPROVED 2026-12-07, not yet implemented):** these tests run against `abhilekh_phase6_migration_test` on the isolated test server (§2), not against `abhilekh_test`. Drift checks use the test server's shadow database, not `abhilekh_shadow`.
+**Phase 6 (design APPROVED 2026-12-07; implemented, results in §13):** these tests run against `abhilekh_phase6_migration_test` on the isolated test server (§2), not against `abhilekh_test`. Drift checks use the test server's shadow database, not `abhilekh_shadow`.
 
 | ID | Test | Req |
 |---|---|---|
@@ -299,3 +299,51 @@ Runs against any candidate provider during the Q-06 evaluation spike, then perma
 5. Dependency and secret scans.
 6. **Nightly:** e2e with real Keycloak, ClamAV tests, failure suite, performance smoke.
 7. **Pre-release:** restore drill, ZAP baseline, production configuration checklist.
+
+## 13. Phase 6 actual results (final verification, 2026-12-07)
+
+Every suite runs through the launcher, `node tools/test-stack/test-stack.mjs run <suite>`. The launcher keeps the complete, unfiltered output in the git-ignored folder `tools/test-stack/logs/<suite>-<timestamp>.log`. Runner: `node:test`; Node v24.15.0.
+
+| Suite | Target | Result |
+|---|---|---|
+| `database-typecheck`, `backend-typecheck` | — | PASSED |
+| `backend-unit` | none | **50/50 PASSED** (T-AUTHZ-U01…U21, U22a–d PENDING-no-bypass code checks, B-AUD-U01…U09 audit metadata limits incl. Unicode) |
+| `database` | `abhilekh_phase6_migration_test` | **32 PASSED, 1 SKIPPED** (GATE-3 atomicity: proved before the migration was applied; not repeatable without a reset) |
+| `database-drift`, `database-migrate-status` | test shadow / test DB | PASSED (no difference; up to date) |
+| `backend-e2e` (full; real test Keycloak, realm `abhilekh-test`) | `abhilekh_phase6_migration_test` | **112/112 PASSED** (2026-12-08, after the Unicode fix; includes T-DEPT-E02b…E02f) |
+| `sa-isolation-migrate-status` | `abhilekh_phase6_sa_isolation_test` | PASSED |
+| `backend-e2e-sa-isolation` (real test Keycloak) | `abhilekh_phase6_sa_isolation_test` | **9/9 PASSED** |
+
+**What the full `backend-e2e` run includes:**
+- Phase 5 regression: B-AUTH-01…13 and 08b, B-E2E-01…11, B-DEP-01…08, B-RES-01…06.
+- Real Keycloak: B-KC-01…10, plus the new B-KC6-01…06:
+  - email saga and conflict;
+  - credential reset without SMTP, and against a disabled account;
+  - D-12b on the real attribute search;
+  - re-sync after drift;
+  - BL-P5-09 outage;
+  - BL-P5-11 CLI.
+- Phase 6 suites: T-AUTHZ-E01…E06, T-AUTHZ-20, T-MATRIX-E (9 personas × 21 routes), T-DEPT-E01…E09, T-USER-E01…E09, T-ROLE-E01/E02.
+- Final-verification acceptance tests T-ACC-01…08:
+  - D-15 `membership_end` rows;
+  - unaudited state conflicts;
+  - BL-P5-10;
+  - `idpSyncPending`;
+  - credential-reset mapping;
+  - the MULTI persona;
+  - primary-department neutrality;
+  - `total` equals the pageable rows.
+
+**Isolated Super Admin database (`abhilekh_phase6_sa_isolation_test`):** this is a separate database on the same test server (port 5433, `cluster_name=abhilekh-test`). It is created only by `test-stack.mjs create-sa-isolation-db --confirm`, migrated through the guarded `sa-isolation-migrate-deploy`, and kept between runs. Before each test it is neutralised: every live user is deactivated through the G-2-compliant path. Nothing is dropped or truncated. Tests T-SA-01…09 cover:
+- bootstrap success;
+- an ACTIVE or PENDING Super Admin blocking a second bootstrap;
+- an existing username or email being refused;
+- concurrent bootstraps;
+- a Keycloak failure leaving a recoverable PENDING user, then retry;
+- no secret in the CLI output;
+- the last Super Admin protected;
+- mutual deactivation and mutual revocation races, 6 rounds each, with exactly one success. Every loser is refused by the lock: 409 `LAST_SUPER_ADMIN`.
+
+**Not run:**
+- the credential-reset **success** path, which needs SMTP (BL-P5-12, Phase 10);
+- the tests scheduled for Phases 7–9 (see the note at the top of this document).

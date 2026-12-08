@@ -12,6 +12,13 @@
 //   npm run users -- deactivate --user-id <uuid> --reason "<text>"
 //   npm run users -- activate   --user-id <uuid> --reason "<text>"
 //   npm run users -- bootstrap-super-admin --username <u> --email <e> --full-name "<name>"
+//   npm run users -- idp-out-of-sync
+//   npm run users -- sync-idp   --user-id <uuid> | --all
+//
+// idp-out-of-sync / sync-idp (BL-P5-01, Phase 6): list the users whose latest
+// `user.idp_sync_failed` has no later successful re-sync (derived from audit_events under the
+// Q-15 clarification; prints ids, usernames and statuses only), and re-apply the Keycloak
+// enabled state and email for one user or for every listed user. Exit code 1 if any sync failed.
 //
 // bootstrap-super-admin (Phase 6, D-7, D-7a/b/c; M0b §16) is the ONLY way to create the
 // first Super Admin; there is no HTTP route for it. It runs once: if any ACTIVE or PENDING
@@ -52,7 +59,7 @@ async function main(): Promise<number> {
     options: {
       username: { type: 'string' }, email: { type: 'string' }, 'full-name': { type: 'string' },
       designation: { type: 'string' }, 'service-number': { type: 'string' },
-      'user-id': { type: 'string' }, reason: { type: 'string' },
+      'user-id': { type: 'string' }, reason: { type: 'string' }, all: { type: 'boolean' },
     },
     strict: true,
   });
@@ -96,8 +103,28 @@ async function main(): Promise<number> {
         out = { id: r.user.id, username: r.user.username, status: r.user.status, idpSyncPending: r.idpSyncPending };
         break;
       }
+      case 'idp-out-of-sync': {
+        out = { users: await users.listOutOfSync() };
+        break;
+      }
+      case 'sync-idp': {
+        if (Boolean(values.all) === Boolean(values['user-id'])) throw new Error('give exactly one of --user-id or --all');
+        const ids = values.all ? (await users.listOutOfSync()).map((u) => u.id) : [need('user-id')];
+        const results: Array<{ id: string; synced: boolean; error?: string }> = [];
+        for (const id of ids) {
+          try {
+            const u = await users.findUser(id);
+            await users.resyncIdentity(u, SYSTEM);
+            results.push({ id, synced: true });
+          } catch (e) {
+            results.push({ id, synced: false, error: e instanceof DomainError ? e.code : 'ERROR' });
+          }
+        }
+        console.log(JSON.stringify({ results }));
+        return results.every((r) => r.synced) ? 0 : 1;
+      }
       default:
-        console.error('usage: users <provision|retry|deactivate|activate|bootstrap-super-admin> [options] (see src/cli/users.ts)');
+        console.error('usage: users <provision|retry|deactivate|activate|bootstrap-super-admin|idp-out-of-sync|sync-idp> [options] (see src/cli/users.ts)');
         return 2;
     }
     console.log(JSON.stringify(out));

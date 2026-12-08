@@ -60,13 +60,14 @@ export class RoleAssignmentService {
       requireAllowed(canGrantRole(actor, target, role, departmentId, deptActive), denial);
       const before = target.activeGrants.map(label).sort();
       if (target.activeGrants.some((g) => g.roleCode === role && g.departmentId === departmentId)) {
-        refuse(new ConflictError('ROLE_ALREADY_ACTIVE', 'The user already holds this role here.'), denial);
+        // A state conflict is not an authorization refusal (AS §2.1): no audit row (decision 2026-12-07, final verification).
+        throw new ConflictError('ROLE_ALREADY_ACTIVE', 'The user already holds this role here.');
       }
       let created: UserRoleAssignment;
       try {
         created = await tx.userRoleAssignment.create({ data: { userId, roleCode: role, roleScope: ROLES[role], departmentId, grantedById: actor.userId } });
       } catch (err) {
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') refuse(new ConflictError('ROLE_ALREADY_ACTIVE', 'The user already holds this role here.'), denial);
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw new ConflictError('ROLE_ALREADY_ACTIVE', 'The user already holds this role here.'); // unaudited, as above
         throw err;
       }
       if (departmentId !== null) {
@@ -94,7 +95,8 @@ export class RoleAssignmentService {
       if (visibility) requireAllowed(visibility(target), denial);
       requireAllowed(canRevokeRole(actor, target, a0.roleCode as RoleCode, a0.departmentId), denial);
       const current = await tx.$queryRaw<Array<{ revoked_at: Date | null }>>`SELECT revoked_at FROM user_role_assignments WHERE id = ${assignmentId}::uuid FOR UPDATE`;
-      if (current[0]?.revoked_at) refuse(new ConflictError('ALREADY_REVOKED', 'This role assignment is already revoked.'), denial);
+      // A state conflict is not an authorization refusal (AS §2.1): no audit row (decision 2026-12-08, final verification).
+      if (current[0]?.revoked_at) throw new ConflictError('ALREADY_REVOKED', 'This role assignment is already revoked.');
       if (isSa && await wouldRemoveLastSuperAdmin(tx, userId)) refuse(new ConflictError('LAST_SUPER_ADMIN', 'The last active Super Admin cannot lose the role.'), denial);
       const before = target.activeGrants.map(label).sort();
       const updated = await tx.userRoleAssignment.update({ where: { id: assignmentId }, data: { revokedAt: new Date(), revokedById: actor.userId, revokeReason: reason, revokeCause: 'MANUAL' } });

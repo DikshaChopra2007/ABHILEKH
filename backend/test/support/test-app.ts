@@ -8,7 +8,9 @@ import { createApp } from '../../src/bootstrap';
 import { loadConfig, type AppConfig } from '../../src/platform/config/app-config';
 import { loadDevelopmentEnvFile } from '../../src/platform/config/load-env';
 
-import { assertTestValues, stubOverrides } from './test-environment';
+import { assertTestValues, ensureTestEnvironment, stubOverrides } from './test-environment';
+
+export { ensureTestEnvironment };
 
 loadDevelopmentEnvFile();
 
@@ -20,7 +22,8 @@ export function testConfig(overrides: Record<string, string> = {}): AppConfig {
 
 export interface RunningApp { app: INestApplication; url: (path: string) => string; close: () => Promise<void> }
 
-export async function startApp(config: AppConfig = testConfig(), extraImports: DynamicModule['imports'] = []): Promise<RunningApp> {
+export async function startApp(config: AppConfig, extraImports: DynamicModule['imports'] = []): Promise<RunningApp> {
+  await ensureTestEnvironment(); // already resolved whenever testConfig() could be called; kept as a guard
   const app = await createApp(config, extraImports);
   await app.listen(0, '127.0.0.1');
   const { port } = app.getHttpServer().address() as { port: number };

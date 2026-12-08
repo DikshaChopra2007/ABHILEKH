@@ -95,7 +95,12 @@ export class DepartmentsService {
         });
         await this.audit.record(tx, {
           action: 'department.update', outcome: 'SUCCESS', resourceType: 'DEPARTMENT', resourceId: id, departmentId: id,
-          metadata: { fields, nameBefore: before.name, nameAfter: updated.name },
+          metadata: {
+            fields, nameBefore: before.name, nameAfter: updated.name,
+            // Approved 2026-12-08: a description change records both values (null when empty).
+            // Kept whole up to 2000 characters (LONG_STRING_LIMITS in audit.service.ts), not cut to 500.
+            ...(dto.description !== undefined ? { descriptionBefore: before.description, descriptionAfter: updated.description } : {}),
+          },
         });
         return updated;
       }, TX);
@@ -122,11 +127,11 @@ export class DepartmentsService {
     return toDepartmentView(d);
   }
 
-  private async lockForUpdate(tx: Prisma.TransactionClient, id: string): Promise<{ name: string; status: string; rowVersion: number }> {
-    const rows = await tx.$queryRaw<Array<{ name: string; status: string; row_version: number }>>`
-      SELECT name, status::text AS status, row_version FROM departments WHERE id = ${id}::uuid FOR UPDATE`;
+  private async lockForUpdate(tx: Prisma.TransactionClient, id: string): Promise<{ name: string; description: string | null; status: string; rowVersion: number }> {
+    const rows = await tx.$queryRaw<Array<{ name: string; description: string | null; status: string; row_version: number }>>`
+      SELECT name, description, status::text AS status, row_version FROM departments WHERE id = ${id}::uuid FOR UPDATE`;
     if (!rows.length) throw new NotVisibleError('DEPARTMENT_NOT_FOUND');
-    return { name: rows[0].name, status: rows[0].status, rowVersion: rows[0].row_version };
+    return { name: rows[0].name, description: rows[0].description, status: rows[0].status, rowVersion: rows[0].row_version };
   }
 
   private async uniqueConflict(err: unknown, code: string | undefined, name: string | undefined): Promise<unknown> {

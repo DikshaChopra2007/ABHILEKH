@@ -17,7 +17,8 @@ import { isPermission, PERMISSIONS } from '../../src/security/authorization/perm
 import { PrismaService } from '../../src/platform/database/prisma.service';
 import { UserProvisioningService } from '../../src/modules/users/user-provisioning.service';
 import { startFakeIssuer, unsignedToken, type FakeIssuer } from '../support/fake-issuer';
-import { startApp, testConfig, type RunningApp } from '../support/test-app';
+import { cleanupSyntheticUsers } from '../support/fixtures';
+import { ensureTestEnvironment, startApp, testConfig, type RunningApp } from '../support/test-app';
 
 let fake: FakeIssuer;
 let s: RunningApp;
@@ -26,11 +27,15 @@ let prisma: PrismaService['client'];
 const cfg = (issuer: string, extra: Record<string, string> = {}) => testConfig({ OIDC_ISSUER: issuer, HEALTH_STARTUP_GRACE_MS: '0', ...extra });
 
 test.before(async () => {
+  await ensureTestEnvironment(); // marker check + stubs before anything connects (test-environment.ts)
   fake = await startFakeIssuer();
   s = await startApp(cfg(fake.issuer));
   prisma = s.app.get(PrismaService).client;
 });
-test.after(async () => { await s.close(); await fake.close(); });
+test.after(async () => {
+  if (prisma) await cleanupSyntheticUsers(prisma); // BL-P5-14
+  await s.close(); await fake.close();
+});
 
 const tag = () => randomUUID().slice(0, 8);
 async function provisioned(status: 'ACTIVE' | 'DEACTIVATED' = 'ACTIVE') {

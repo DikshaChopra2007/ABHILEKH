@@ -15,7 +15,7 @@ import { PrismaService } from '../../src/platform/database/prisma.service';
 import { UserProvisioningService, type OperationActor } from '../../src/modules/users/user-provisioning.service';
 import { claims, createKcOnlyUser, deleteKcUser, getKcUser, kcUserSessions, login, randomPassword, refreshStatus, setTestPassword } from '../support/keycloak';
 import { putAttribute } from '../support/keycloak-attr';
-import { startApp, testConfig, type RunningApp } from '../support/test-app';
+import { ensureTestEnvironment, startApp, testConfig, type RunningApp } from '../support/test-app';
 
 const SYSTEM: OperationActor = { type: 'SYSTEM', username: 'test' };
 const created: string[] = [];
@@ -24,6 +24,7 @@ let prisma: PrismaService['client'];
 let users: UserProvisioningService;
 
 test.before(async () => {
+  await ensureTestEnvironment(); // marker check + stubs before anything connects (test-environment.ts)
   s = await startApp(testConfig({ HEALTH_STARTUP_GRACE_MS: '0' }));
   prisma = s.app.get(PrismaService).client;
   users = s.app.get(UserProvisioningService);

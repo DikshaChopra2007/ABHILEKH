@@ -16,6 +16,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from 'abhilekh-database';
 import { RequestContext } from '../../platform/common/context/request-context';
+import { codePointLength } from '../../platform/common/validation/max-code-points';
 import { PrismaService } from '../../platform/database/prisma.service';
 
 export type AuditOutcomeValue = 'SUCCESS' | 'FAILURE' | 'DENIED';
@@ -40,11 +41,11 @@ const METADATA_ALLOW_LIST = {
   'role.assign': ['role', 'departmentId', 'assignmentId', 'rolesBefore', 'rolesAfter', 'permission'],
   'role.revoke': ['role', 'departmentId', 'assignmentId', 'reason', 'cause', 'rolesBefore', 'rolesAfter', 'permission'],
   'department.create': ['code', 'name', 'permission'],
-  'department.update': ['fields', 'nameBefore', 'nameAfter', 'permission'],
+  'department.update': ['fields', 'nameBefore', 'nameAfter', 'descriptionBefore', 'descriptionAfter', 'permission'],
   'department.deactivate': ['reason', 'permission'],
   'department.reactivate': ['reason', 'permission'],
   'department.membership_add': ['membershipId', 'departmentId', 'userId', 'reinstated', 'permission'],
-  'department.membership_end': ['membershipId', 'departmentId', 'userId', 'reason', 'rolesRevoked', 'primaryCleared', 'permission'],
+  'department.membership_end': ['membershipId', 'departmentId', 'userId', 'reason', 'cause', 'rolesRevoked', 'primaryCleared', 'permission'],
   'system.bootstrap_super_admin': ['username', 'stage', 'idpError'],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -81,15 +82,42 @@ export interface AuditEventInput {
 const MAX_STRING = 500;
 
 /**
- * Keeps allow-listed keys only; strings truncated; only primitives, null and arrays of
- * primitives. null is kept at the top level so before/after states such as "no primary
- * department" are recorded (rule 5), not silently dropped.
+ * Narrow, action-specific exceptions to MAX_STRING (approved 2026-12-08). A key listed here
+ * may hold a string up to its own limit, but only for that action, and only as a top-level
+ * value (array elements keep MAX_STRING). The type ties every key to the action's
+ * allow-list, so an exception can never name a key the action is not allowed to record.
+ *
+ * department.update descriptionBefore / descriptionAfter: the full description (the API
+ * accepts at most 2000 characters, UpdateDepartmentDto) so a change is audited without loss.
+ * A longer value is refused, never cut: recording part of it would silently lose evidence.
+ */
+type LongStringLimits = { readonly [A in AuditAction]?: Readonly<Partial<Record<(typeof METADATA_ALLOW_LIST)[A][number], number>>> };
+export const LONG_STRING_LIMITS: LongStringLimits = {
+  'department.update': { descriptionBefore: 2000, descriptionAfter: 2000 },
+};
+
+/** A value above its action-specific limit (LONG_STRING_LIMITS). A coding error: the API limits prevent it. */
+export class AuditMetadataTooLongError extends Error {
+  constructor(readonly action: AuditAction, readonly key: string, readonly limit: number) {
+    super(`audit metadata ${action}.${key} exceeds ${limit} characters`);
+    this.name = 'AuditMetadataTooLongError';
+  }
+}
+
+/**
+ * Keeps allow-listed keys only; strings truncated to MAX_STRING, except the action-specific
+ * keys in LONG_STRING_LIMITS, which are kept whole up to their limit and refused above it
+ * (AuditMetadataTooLongError); only primitives, null and arrays of primitives. null is kept
+ * at the top level so before/after states such as "no primary department" are recorded
+ * (rule 5), not silently dropped.
  */
 export function sanitizeMetadata(action: AuditAction, metadata: Record<string, unknown> | undefined): Prisma.InputJsonObject | undefined {
   if (!metadata) return undefined;
   const allowed = new Set<string>(METADATA_ALLOW_LIST[action]);
+  const long = (LONG_STRING_LIMITS[action] ?? {}) as Readonly<Record<string, number | undefined>>;
   const clean = (v: unknown): Prisma.InputJsonValue | undefined => {
-    if (typeof v === 'string') return v.slice(0, MAX_STRING);
+    // Cut at code points, never inside a surrogate pair (a lone surrogate is invalid in jsonb).
+    if (typeof v === 'string') return codePointLength(v) <= MAX_STRING ? v : Array.from(v).slice(0, MAX_STRING).join('');
     if (typeof v === 'number' && Number.isFinite(v)) return v;
     if (typeof v === 'boolean') return v;
     if (Array.isArray(v)) return v.slice(0, 50).map(clean).filter((x): x is Prisma.InputJsonValue => x !== undefined);
@@ -99,6 +127,13 @@ export function sanitizeMetadata(action: AuditAction, metadata: Record<string, u
   for (const [k, v] of Object.entries(metadata)) {
     if (!allowed.has(k)) continue;
     if (v === null) { out[k] = null; continue; }
+    const limit = long[k];
+    if (limit !== undefined && typeof v === 'string') {
+      // Code points, as the API validator and VARCHAR(2000) count them (not UTF-16 units: an emoji is 2).
+      if (codePointLength(v) > limit) throw new AuditMetadataTooLongError(action, k, limit);
+      out[k] = v;
+      continue;
+    }
     const c = clean(v);
     if (c !== undefined) out[k] = c;
   }

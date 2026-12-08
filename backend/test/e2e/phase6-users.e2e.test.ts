@@ -15,8 +15,8 @@ import assert from 'node:assert/strict';
 import { UserProvisioningService } from '../../src/modules/users/user-provisioning.service';
 import { PrismaService } from '../../src/platform/database/prisma.service';
 import { startFakeIssuer, type FakeIssuer } from '../support/fake-issuer';
-import { fixtures, type FxUser } from '../support/fixtures';
-import { startApp, testConfig, type RunningApp } from '../support/test-app';
+import { cleanupSyntheticUsers, fixtures, type FxUser } from '../support/fixtures';
+import { ensureTestEnvironment, startApp, testConfig, type RunningApp } from '../support/test-app';
 
 let fake: FakeIssuer;
 let s: RunningApp;
@@ -25,6 +25,7 @@ let fx: ReturnType<typeof fixtures>;
 let sa: FxUser;
 
 test.before(async () => {
+  await ensureTestEnvironment(); // marker check + stubs before anything connects (test-environment.ts)
   fake = await startFakeIssuer();
   fake.kc.enabled = true; // this suite uses the fake Keycloak admin API
   // A synthetic secret for the fake admin API only (never a development credential).
@@ -33,7 +34,10 @@ test.before(async () => {
   fx = fixtures(db);
   sa = await fx.persona(['SUPER_ADMIN']);
 });
-test.after(async () => { await s.close(); await fake.close(); });
+test.after(async () => {
+  if (db) await cleanupSyntheticUsers(db); // BL-P5-14
+  await s.close(); await fake.close();
+});
 
 type Who = { sub: string };
 async function call(who: Who, path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) {
@@ -157,7 +161,28 @@ test('T-USER-E04 visibility: DA sees own-department users only (404 audited othe
   const list = await call(da, `/api/v1/users?limit=100&departmentId=${d1.id}`);
   assert.equal(list.status, 200);
   assert.deepEqual(list.body.data.map((u: { id: string }) => u.id).sort(), [da.id, both.id].sort());
-  assert.equal((await call(da, `/api/v1/users?departmentId=${d2.id}`)).body.page.total, 1, 'only users ALSO in a DA department');
+  // A-2 (D-18, final verification): filtering by a department the DA does not administer is
+  // refused like an unknown department (404, audited), so it cannot reveal other memberships.
+  const foreign = await call(da, `/api/v1/users?departmentId=${d2.id}`);
+  assert.equal(foreign.status, 404);
+  assert.equal(foreign.body.code, 'DEPARTMENT_NOT_FOUND');
+  assert.deepEqual((await auditFor(foreign.requestId)).map((x) => [x.action, x.outcome, x.reasonCode, x.departmentId]), [['user.read', 'DENIED', 'NOT_VISIBLE', d2.id]]);
+  const unknown = await call(da, '/api/v1/users?departmentId=00000000-0000-4000-8000-000000000000');
+  assert.deepEqual([unknown.status, unknown.body.code], [404, 'DEPARTMENT_NOT_FOUND'], 'foreign and unknown look the same');
+  assert.equal((await call(sa, `/api/v1/users?departmentId=${d2.id}`)).body.page.total, 2, 'a Super Admin may filter by any department');
+
+  // A-1 (D-18): the primary department is shown to a DA only when it is one of the DA's departments.
+  await db.user.update({ where: { id: both.id }, data: { primaryDepartmentId: d2.id } });
+  const pv = await call(da, `/api/v1/users/${both.id}`);
+  assert.equal(pv.body.primaryDepartmentId, null, 'a primary department outside the DA departments is not revealed');
+  const pl = await call(da, `/api/v1/users?limit=100&departmentId=${d1.id}`);
+  assert.equal(pl.body.data.find((x: { id: string }) => x.id === both.id).primaryDepartmentId, null, 'nor in the list');
+  assert.equal((await call(sa, `/api/v1/users/${both.id}`)).body.primaryDepartmentId, d2.id, 'a Super Admin sees it');
+  await db.user.update({ where: { id: both.id }, data: { primaryDepartmentId: d1.id } });
+  assert.equal((await call(da, `/api/v1/users/${both.id}`)).body.primaryDepartmentId, d1.id, 'an own-department primary is shown');
+  // C-1: idpSyncPending is on every user response, reads included.
+  assert.equal(pv.body.idpSyncPending, false);
+  assert.ok(pl.body.data.every((x: { idpSyncPending?: unknown }) => typeof x.idpSyncPending === 'boolean'));
 
   const view = await call(da, `/api/v1/users/${both.id}`);
   assert.equal(view.status, 200);
@@ -262,7 +287,11 @@ test('T-ROLE-E01 grant / revoke: DA operational roles in own department to membe
   const last = (await db.departmentMembershipHistory.findMany({ where: { membershipId: m.id }, orderBy: { id: 'desc' }, take: 1 }))[0];
   assert.deepEqual([last.eventType, last.cause, last.roleCode, last.actorUserId], ['ROLE_GRANTED', 'MANUAL', 'PROSECUTOR', da.id]);
 
-  assert.equal((await post(da, path, { role: 'PROSECUTOR', departmentId: d.id })).body.code, 'ROLE_ALREADY_ACTIVE');
+  const dup = await post(da, path, { role: 'PROSECUTOR', departmentId: d.id });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.body.code, 'ROLE_ALREADY_ACTIVE');
+  // A state conflict writes no audit row (decision 2026-12-07, final verification).
+  assert.deepEqual(await auditFor(dup.requestId), []);
   assert.equal((await post(da, path, { role: 'DEPARTMENT_ADMIN', departmentId: d.id })).body.code, 'ROLE_NOT_GRANTABLE');
   assert.equal((await post(da, path, { role: 'AUDITOR', departmentId: null })).body.code, 'ROLE_NOT_GRANTABLE');
   assert.equal((await post(da, `/api/v1/users/${da.id}/role-assignments`, { role: 'PROSECUTOR', departmentId: d.id })).body.code, 'SELF_MODIFICATION_FORBIDDEN');
@@ -277,7 +306,11 @@ test('T-ROLE-E01 grant / revoke: DA operational roles in own department to membe
   const r = await post(sa, rv, { reason: 'reassigned' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.revokeCause, 'MANUAL');
-  assert.equal((await post(sa, rv, { reason: 'again' })).body.code, 'ALREADY_REVOKED');
+  const revokedAgain = await post(sa, rv, { reason: 'again' });
+  assert.equal(revokedAgain.status, 409);
+  assert.equal(revokedAgain.body.code, 'ALREADY_REVOKED');
+  // A state conflict writes no audit row (decision 2026-12-08, final verification).
+  assert.deepEqual(await auditFor(revokedAgain.requestId), []);
   const hist = await call(sa, path);
   assert.ok(hist.body.some((x: { id: string; revokedAt: string | null }) => x.id === g.body.id && x.revokedAt), 'historical grants are listed');
   const daView = await call(da, path);

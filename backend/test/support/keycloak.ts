@@ -55,6 +55,9 @@ async function admin(method: string, path: string, body?: unknown): Promise<Resp
   });
 }
 
+/** Raw admin request on the TEST realm only (adminUrl asserts it); for tests that inspect or change Keycloak state. */
+export const kcAdmin = admin;
+
 /** Sets a permanent password and clears required actions (test users only; production uses Q-16). */
 export async function setTestPassword(kcUserId: string, password: string): Promise<void> {
   const r1 = await admin('PUT', `/users/${kcUserId}/reset-password`, { type: 'password', value: password, temporary: false });

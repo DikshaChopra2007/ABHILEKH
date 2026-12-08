@@ -12,11 +12,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { UserProvisioningService } from '../../src/modules/users/user-provisioning.service';
 import { PrismaService } from '../../src/platform/database/prisma.service';
+import { AuditService } from '../../src/security/audit/audit.service';
 import type { OperationActor } from '../../src/security/auth/operation-actor';
 import { takeSuperAdminLock, wouldRemoveLastSuperAdmin } from '../../src/security/authorization/super-admin-lock';
 import { startFakeIssuer, type FakeIssuer } from '../support/fake-issuer';
-import { fixtures, type FxUser } from '../support/fixtures';
-import { startApp, testConfig, type RunningApp } from '../support/test-app';
+import { cleanupSyntheticUsers, fixtures, type FxUser } from '../support/fixtures';
+import { ensureTestEnvironment, startApp, testConfig, type RunningApp } from '../support/test-app';
 
 let fake: FakeIssuer;
 let s: RunningApp;
@@ -26,13 +27,17 @@ let sa: FxUser;
 const SYSTEM: OperationActor = { type: 'SYSTEM', username: 'test' };
 
 test.before(async () => {
+  await ensureTestEnvironment(); // marker check + stubs before anything connects (test-environment.ts)
   fake = await startFakeIssuer();
   s = await startApp(testConfig({ OIDC_ISSUER: fake.issuer, HEALTH_STARTUP_GRACE_MS: '0' }));
   db = s.app.get(PrismaService).client;
   fx = fixtures(db);
   sa = await fx.persona(['SUPER_ADMIN']);
 });
-test.after(async () => { await s.close(); await fake.close(); });
+test.after(async () => {
+  if (db) await cleanupSyntheticUsers(db); // BL-P5-14
+  await s.close(); await fake.close();
+});
 
 async function call(who: FxUser, path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) {
   const token = await fake.token({ sub: who.sub });
@@ -89,6 +94,182 @@ test('T-DEPT-E02 update: If-Match missing 428, stale 412, current 200 with new E
   assert.deepEqual(a.map((x) => [x.action, x.outcome]), [['department.update', 'SUCCESS']]);
 });
 
+test('T-DEPT-E02b department.update audit records the complete descriptionBefore / descriptionAfter (up to 2000 characters) for a description change (approved 2026-12-08)', async () => {
+  const d = await fx.department(); // created with no description (null)
+  const path = `/api/v1/departments/${d.id}`;
+  let version = 1;
+  const patch = async (body: Record<string, unknown>) => {
+    const r = await call(sa, path, { method: 'PATCH', body, headers: { 'if-match': `"${version}"` } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    version += 1;
+    const rows = await auditFor(r.requestId);
+    assert.deepEqual(rows.map((x) => [x.action, x.outcome, x.resourceType, x.resourceId, x.departmentId]), [['department.update', 'SUCCESS', 'DEPARTMENT', d.id, d.id]]);
+    return { body: r.body, metadata: rows[0].metadata as Record<string, unknown> };
+  };
+
+  // 1. null → text
+  const set = await patch({ description: 'Cyber crime unit' });
+  assert.equal(set.body.description, 'Cyber crime unit');
+  assert.deepEqual(set.metadata, { fields: ['description'], nameBefore: d.name, nameAfter: d.name, descriptionBefore: null, descriptionAfter: 'Cyber crime unit' });
+
+  // 2. text → other text, together with a name change; the stored value is trimmed, and so is the audited one
+  const both = await patch({ name: `${d.name} B`, description: '  Cyber and forensics unit  ' });
+  assert.deepEqual(both.metadata, { fields: ['name', 'description'], nameBefore: d.name, nameAfter: `${d.name} B`, descriptionBefore: 'Cyber crime unit', descriptionAfter: 'Cyber and forensics unit' });
+
+  // 3. text → cleared (null and empty string both clear it)
+  const cleared = await patch({ description: null });
+  assert.equal(cleared.body.description, null);
+  assert.deepEqual(cleared.metadata, { fields: ['description'], nameBefore: `${d.name} B`, nameAfter: `${d.name} B`, descriptionBefore: 'Cyber and forensics unit', descriptionAfter: null });
+
+  // 4. a name-only change records no description keys (unchanged behaviour)
+  const nameOnly = await patch({ name: `${d.name} C` });
+  assert.deepEqual(nameOnly.metadata, { fields: ['name'], nameBefore: `${d.name} B`, nameAfter: `${d.name} C` });
+
+  // 5. (approved 2026-12-08) full values are audited, not cut to 500: exactly 500, 501–2000, exactly 2000
+  const v500 = 'a'.repeat(500); const v1500 = 'b'.repeat(1500); const v2000 = 'c'.repeat(2000);
+  const to500 = await patch({ description: v500 });
+  assert.deepEqual([to500.metadata.descriptionBefore, to500.metadata.descriptionAfter], [null, v500]);
+  const to1500 = await patch({ description: v1500 });
+  assert.deepEqual([to1500.metadata.descriptionBefore, to1500.metadata.descriptionAfter], [v500, v1500]);
+  const to2000 = await patch({ description: v2000 });
+  assert.equal(to2000.body.description, v2000);
+  assert.equal((to2000.metadata.descriptionBefore as string).length, 1500);
+  assert.equal(to2000.metadata.descriptionBefore, v1500);
+  assert.equal((to2000.metadata.descriptionAfter as string).length, 2000);
+  assert.equal(to2000.metadata.descriptionAfter, v2000);
+  // The stored audit row itself holds the complete values (read back from the table).
+  const stored = await db.auditEvent.findFirstOrThrow({ where: { action: 'department.update', resourceId: d.id }, orderBy: { id: 'desc' } });
+  assert.equal((stored.metadata as Record<string, string>).descriptionAfter, v2000);
+
+  // 6. above 2000 characters: the API refuses (400), nothing changes, no department.update row
+  const over = await call(sa, path, { method: 'PATCH', body: { description: 'd'.repeat(2001) }, headers: { 'if-match': `"${version}"` } });
+  assert.equal(over.status, 400);
+  assert.equal(over.body.code, 'VALIDATION_FAILED');
+  assert.deepEqual((await auditFor(over.requestId)).filter((x) => x.action === 'department.update'), []);
+  const unchanged = await call(sa, path);
+  assert.equal(unchanged.body.description, v2000);
+  assert.equal(unchanged.etag, `"${version}"`);
+
+  // 7. a 2000-character description in a multi-byte script (Devanagari, 3 bytes per character in UTF-8),
+  //    changed to another one: both complete values are audited
+  const hi1 = 'क'.repeat(2000); const hi2 = 'ख'.repeat(2000);
+  const toHi1 = await patch({ description: hi1 });
+  assert.equal(toHi1.metadata.descriptionAfter, hi1);
+  const toHi2 = await patch({ description: hi2 });
+  assert.deepEqual([toHi2.metadata.descriptionBefore, toHi2.metadata.descriptionAfter], [hi1, hi2]);
+});
+
+// T-DEPT-E02c (Unicode defect fix, 2026-12-08). "Characters" means Unicode code points, as the
+// VARCHAR(2000) column counts them; emoji and other astral characters are 2 UTF-16 units in JS.
+test('T-DEPT-E02c department descriptions in Hindi, emoji, astral and mixed scripts up to 2000 characters update and are audited whole; over-limit values get 400, never 500', async (t) => {
+  const d = await fx.department();
+  const path = `/api/v1/departments/${d.id}`;
+  let version = 1;
+  let current: string | null = null;
+  const cp = (v: string) => [...v].length;
+  const patch = async (description: string | null) => {
+    const r = await call(sa, path, { method: 'PATCH', body: { description }, headers: { 'if-match': `"${version}"` } });
+    assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+    version += 1;
+    const rows = await auditFor(r.requestId);
+    assert.deepEqual(rows.map((x) => [x.action, x.outcome]), [['department.update', 'SUCCESS']]);
+    const m = rows[0].metadata as Record<string, unknown>;
+    assert.equal(r.body.description, description);
+    assert.equal(m.descriptionBefore, current, 'descriptionBefore is the complete previous value');
+    assert.equal(m.descriptionAfter, description, 'descriptionAfter is the complete new value');
+    assert.equal((await db.department.findUniqueOrThrow({ where: { id: d.id } })).description, description);
+    current = description;
+  };
+  const refused = async (description: string) => {
+    const r = await call(sa, path, { method: 'PATCH', body: { description }, headers: { 'if-match': `"${version}"` } });
+    assert.equal(r.status, 400, JSON.stringify(r.body).slice(0, 300));
+    assert.equal(r.body.code, 'VALIDATION_FAILED');
+    assert.deepEqual((await auditFor(r.requestId)).filter((x) => x.action === 'department.update'), []);
+    const row = await db.department.findUniqueOrThrow({ where: { id: d.id } });
+    assert.equal(row.description, current);
+    assert.equal(row.rowVersion, version);
+  };
+
+  const mixed2000 = (() => {
+    // Hindi (with combining vowel signs), English, emoji, CJK Ext-B: exactly 2000 code points
+    const unit = [...'जाँच case 😀🔍 𠀀 '];
+    const out: string[] = [];
+    while (out.length < 2000) out.push(unit[out.length % unit.length]);
+    out[1999] = '𠀀'; // the API trims descriptions: end on a non-space astral character
+    return out.join('');
+  })();
+  const cases: Array<[string, string]> = [
+    ['ASCII 2000', 'a'.repeat(2000)],
+    ['Hindi 2000', 'क'.repeat(2000)],
+    ['emoji 2000 (4000 UTF-16 units)', '😀'.repeat(2000)],
+    ['CJK Ext-B astral 2000', '𠀀'.repeat(2000)],
+    ['mixed Hindi / English / emoji / astral 2000', mixed2000],
+    ['1999 ASCII + 1 emoji (the 2000th character is astral)', 'a'.repeat(1999) + '🙂'],
+    ['emoji with variation selectors, 2000 code points (❤️ ×1000)', '❤️'.repeat(1000)],
+    ['flags (regional-indicator pairs), 2000 code points', '🇮🇳'.repeat(1000)],
+    ['ZWJ family sequences, 2000 code points', '👨‍👩‍👧'.repeat(400)],
+  ];
+  for (const [name, v] of cases) {
+    assert.equal(cp(v), 2000, `${name}: test value is 2000 code points`);
+  }
+
+  await t.test('set from null to an emoji description', () => patch('Cyber 😀 unit'));
+  for (const [name, v] of cases) await t.test(`change to ${name}`, () => patch(v));
+  await t.test('clear (null) after a 2000-character astral value', async () => { await patch('𠀀'.repeat(2000)); await patch(null); });
+  await t.test('set again after clearing, short mixed text', () => patch('जाँच 🔍 unit'));
+  await t.test('2001 emoji → 400, nothing changes', () => refused('😀'.repeat(2001)));
+  await t.test('2000 ASCII + 1 emoji → 400', () => refused('a'.repeat(2000) + '😀'));
+  await t.test('❤️ ×1001 (2002 code points, counted 1001 by @MaxLength) → 400, not a database 500', () => refused('❤️'.repeat(1001)));
+  await t.test('mixed 2001 → 400', () => refused(mixed2000 + 'क'));
+});
+
+test('T-DEPT-E02d create accepts a 2000-character emoji description and refuses 2002 code points with 400', async () => {
+  const code = `U${uniq()}`;
+  const ok = await call(sa, '/api/v1/departments', { method: 'POST', body: { code, name: `Unicode ${code}`, description: '😀'.repeat(2000) } });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body).slice(0, 300));
+  assert.equal(ok.body.description, '😀'.repeat(2000));
+  const code2 = `U${uniq()}`;
+  const bad = await call(sa, '/api/v1/departments', { method: 'POST', body: { code: code2, name: `Unicode ${code2}`, description: '❤️'.repeat(1001) } });
+  assert.equal(bad.status, 400, JSON.stringify(bad.body).slice(0, 300));
+  assert.equal(bad.body.code, 'VALIDATION_FAILED');
+});
+
+test('T-DEPT-E02e a deactivation reason whose 500th character is an emoji is audited whole (no split surrogate → no 500)', async () => {
+  const d = await fx.department();
+  const reason = 'a' + '😀'.repeat(499); // 500 code points, 999 UTF-16 units
+  const r = await call(sa, `/api/v1/departments/${d.id}/deactivate`, { method: 'POST', body: { reason } });
+  assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+  const rows = await auditFor(r.requestId);
+  assert.deepEqual(rows.map((x) => [x.action, x.outcome]), [['department.deactivate', 'SUCCESS']]);
+  assert.equal((rows[0].metadata as Record<string, unknown>).reason, reason);
+});
+
+test('T-DEPT-E02f a failed audit write rolls the department update back: no partial change, no audit row', async () => {
+  const d = await fx.department();
+  const audit = s.app.get(AuditService);
+  const original = audit.record;
+  // Only the department.update write fails (other writes, e.g. the auth.login row for the new session, go through).
+  audit.record = async function (this: AuditService, tx, event) {
+    if (event.action === 'department.update') throw new Error('forced audit failure (test)');
+    return original.call(this, tx, event);
+  };
+  let r;
+  try {
+    r = await call(sa, `/api/v1/departments/${d.id}`, { method: 'PATCH', body: { name: `${d.name} X`, description: '😀'.repeat(2000) }, headers: { 'if-match': '"1"' } });
+  } finally {
+    audit.record = original;
+  }
+  assert.equal(r.status, 500);
+  assert.equal(r.body.code, 'INTERNAL_ERROR');
+  const row = await db.department.findUniqueOrThrow({ where: { id: d.id } });
+  assert.deepEqual([row.name, row.description, row.rowVersion], [d.name, null, 1], 'the row is untouched');
+  assert.deepEqual(await auditFor(r.requestId), []);
+  // and the same update succeeds afterwards with its audit row
+  const again = await call(sa, `/api/v1/departments/${d.id}`, { method: 'PATCH', body: { name: `${d.name} X`, description: '😀'.repeat(2000) }, headers: { 'if-match': '"1"' } });
+  assert.equal(again.status, 200);
+  assert.deepEqual((await auditFor(again.requestId)).map((x) => x.action), ['department.update']);
+});
+
 test('T-DEPT-E03 visibility: SA all (full), DA own (full), operational own (code + name only), AUDITOR 403, other department 404', async () => {
   const d1 = await fx.department(); const d2 = await fx.department();
   const da = await fx.persona(['DEPARTMENT_ADMIN'], [d1.id]);
@@ -132,7 +313,8 @@ test('T-DEPT-E04 add existing (SA only), duplicate 409, PENDING / DEACTIVATED us
   const again = await call(sa, path, { method: 'POST', body: { userId: u.id } });
   assert.equal(again.status, 409);
   assert.equal(again.body.code, 'MEMBERSHIP_ALREADY_ACTIVE');
-  assert.deepEqual((await auditFor(again.requestId)).map((x) => [x.action, x.outcome, x.reasonCode]), [['department.membership_add', 'DENIED', 'MEMBERSHIP_ALREADY_ACTIVE']]);
+  // A state conflict writes no audit row (decision 2026-12-07, final verification).
+  assert.deepEqual(await auditFor(again.requestId), []);
 
   const pending = await fx.user('PENDING_PROVISIONING');
   assert.equal((await call(sa, path, { method: 'POST', body: { userId: pending.id } })).body.code, 'NOT_ACTIVE');
@@ -181,7 +363,11 @@ test('T-DEPT-E05 end (DA): reason mandatory; that department\'s roles revoked wi
   const a = await auditFor(r.requestId);
   assert.deepEqual(a.map((x) => x.action).sort(), ['department.membership_end', 'role.revoke', 'role.revoke']);
 
-  assert.equal((await call(da, path, { method: 'POST', body: { reason: 'again' } })).body.code, 'MEMBERSHIP_NOT_ACTIVE');
+  const endedAgain = await call(da, path, { method: 'POST', body: { reason: 'again' } });
+  assert.equal(endedAgain.status, 409);
+  assert.equal(endedAgain.body.code, 'MEMBERSHIP_NOT_ACTIVE');
+  // A state conflict writes no audit row (decision 2026-12-08, final verification).
+  assert.deepEqual(await auditFor(endedAgain.requestId), []);
   assert.equal((await call(da, `/api/v1/departments/${d2.id}/memberships/${m2}/end`, { method: 'POST', body: { reason: 'x' } })).status, 404, 'DA of d1 cannot act in d2');
   assert.equal((await call(da, `/api/v1/departments/${d1.id}/memberships/${m2}/end`, { method: 'POST', body: { reason: 'x' } })).status, 404, 'membership must belong to the URL department');
 

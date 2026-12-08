@@ -29,19 +29,33 @@ const SORT = { username: 'username', fullName: 'fullName', createdAt: 'createdAt
 export interface UserDto {
   id: string; username: string; email: string; fullName: string; designation: string | null; serviceNumber: string | null;
   status: string; statusReason: string | null; primaryDepartmentId: string | null; createdAt: Date; updatedAt: Date; rowVersion: number;
-  /** Present on mutation responses only: true when the identity-provider step did not complete. */
-  idpSyncPending?: boolean;
+  /**
+   * On every response (API_DESIGN §4). True when the account's Keycloak state may be out of step:
+   * the identity-provider step of THIS operation did not complete, or an earlier
+   * `user.idp_sync_failed` has no later successful identity re-sync (BL-P5-01, derived from audit).
+   */
+  idpSyncPending: boolean;
 }
 export interface UserDetailDto extends UserDto {
   memberships: Array<{ id: string; departmentId: string; departmentCode: string; departmentName: string; startedAt: Date }>;
   roles: Array<{ assignmentId: string; role: string; departmentId: string | null; grantedAt: Date }>;
 }
 
-export const toUserDto = (u: User, extra: { idpSyncPending?: boolean } = {}): UserDto => ({
+export const toUserDto = (u: User, idpSyncPending: boolean): UserDto => ({
   id: u.id, username: u.username, email: u.email, fullName: u.fullName, designation: u.designation, serviceNumber: u.serviceNumber,
   status: u.status, statusReason: u.statusReason, primaryDepartmentId: u.primaryDepartmentId, createdAt: u.createdAt, updatedAt: u.updatedAt,
-  rowVersion: u.rowVersion, ...extra,
+  rowVersion: u.rowVersion, idpSyncPending,
 });
+
+/**
+ * D-18 (AZ §6.1): a Department Admin sees only own-department data of a user. The primary
+ * department is shown only when the viewer may read users in that department; otherwise null,
+ * so it never reveals a membership outside the viewer's departments.
+ */
+export function visiblePrimaryDepartment(actor: Actor, primaryDepartmentId: string | null): string | null {
+  if (primaryDepartmentId === null || hasEverywhere(actor, 'user:read')) return primaryDepartmentId;
+  return hasInDepartment(actor, 'user:read', primaryDepartmentId) ? primaryDepartmentId : null;
+}
 
 @Injectable()
 export class UsersService {
@@ -60,7 +74,15 @@ export class UsersService {
     if (!hasEverywhere(actor, 'user:read')) {
       and.push({ memberships: { some: { status: 'ACTIVE', departmentId: { in: departmentsWith(actor, 'user:read') } } } });
     }
-    if (q.departmentId) and.push({ memberships: { some: { status: 'ACTIVE', departmentId: q.departmentId } } });
+    if (q.departmentId) {
+      // D-18: a DA may filter only by a department they administer. Any other id is answered like an
+      // unknown department (404, audited DENIED), so the filter cannot reveal other memberships.
+      if (!hasEverywhere(actor, 'user:read') && !hasInDepartment(actor, 'user:read', q.departmentId)) {
+        await this.audit.recordOutsideTransaction({ action: 'user.read', outcome: 'DENIED', reasonCode: 'NOT_VISIBLE', resourceType: 'DEPARTMENT', resourceId: q.departmentId, departmentId: q.departmentId, metadata: { permission: 'user:read', departmentId: q.departmentId } });
+        throw new NotVisibleError('DEPARTMENT_NOT_FOUND');
+      }
+      and.push({ memberships: { some: { status: 'ACTIVE', departmentId: q.departmentId } } });
+    }
     if (q.status) and.push({ status: q.status });
     if (q.role) {
       // A DA filters by roles in their own departments only (D-18).
@@ -73,7 +95,8 @@ export class UsersService {
       this.prisma.client.user.findMany({ where, orderBy: orderBy(q.sort, SORT, 'username'), take: p.take, skip: p.skip }),
       this.prisma.client.user.count({ where }),
     ]);
-    return page(rows.map((u) => toUserDto(u)), total, p);
+    const pending = await this.provisioning.idpSyncPendingFor(rows.map((u) => u.id));
+    return page(rows.map((u) => this.view(actor, u, pending.has(u.id))), total, p);
   }
 
   /** D-18: a DA sees only the memberships and roles in departments they administer. */
@@ -88,8 +111,9 @@ export class UsersService {
     });
     if (!u) throw new NotVisibleError('USER_NOT_FOUND');
     const shown = (d: string | null) => hasEverywhere(actor, 'user:read') || (d !== null && hasInDepartment(actor, 'user:read', d));
+    const pending = await this.provisioning.idpSyncPendingFor([u.id]);
     return {
-      ...toUserDto(u),
+      ...this.view(actor, u, pending.has(u.id)),
       memberships: u.memberships.filter((m) => shown(m.departmentId)).map((m) => ({ id: m.id, departmentId: m.departmentId, departmentCode: m.department.code, departmentName: m.department.name, startedAt: m.startedAt })),
       roles: u.roleAssignments.filter((g) => shown(g.departmentId)).map((g) => ({ assignmentId: g.id, role: g.roleCode, departmentId: g.departmentId, grantedAt: g.grantedAt })),
     };
@@ -101,6 +125,18 @@ export class UsersService {
     const rows = await this.prisma.client.userRoleAssignment.findMany({ where: { userId }, orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }] });
     const all = hasEverywhere(actor, 'user:read');
     return rows.filter((g) => all || (g.departmentId !== null && hasInDepartment(actor, 'user:read', g.departmentId))).map(toAssignmentView);
+  }
+
+  /** The response shape for this viewer (D-18 primary department). */
+  private view(actor: Actor, u: User, idpSyncPending: boolean): UserDto {
+    const dto = toUserDto(u, idpSyncPending);
+    return { ...dto, primaryDepartmentId: visiblePrimaryDepartment(actor, dto.primaryDepartmentId) };
+  }
+
+  /** A mutation's response: pending when this operation's IdP step failed OR an earlier failure is unresolved. */
+  private async viewAfter(actor: Actor, u: User, operationPending: boolean): Promise<UserDto> {
+    const earlier = (await this.provisioning.idpSyncPendingFor([u.id])).has(u.id);
+    return this.view(actor, u, operationPending || earlier);
   }
 
   private async assertVisible(actor: Actor, userId: string): Promise<TargetSnapshot> {
@@ -125,22 +161,22 @@ export class UsersService {
       { username: dto.username, email: dto.email, fullName: dto.fullName, designation: dto.designation, serviceNumber: dto.serviceNumber },
       operationActorOf(actor), { departmentId, roles, actor },
     );
-    return { user: toUserDto(r.user, { idpSyncPending: r.pending }), pending: r.pending };
+    return { user: await this.viewAfter(actor, r.user, r.pending), pending: r.pending };
   }
 
   async retry(actor: Actor, userId: string): Promise<{ user: UserDto; pending: boolean }> {
     const r = await this.provisioning.retry(userId, operationActorOf(actor), (t) => firstRefusal(canSeeUser(actor, t), canManageAccount(actor, t)));
-    return { user: toUserDto(r.user, { idpSyncPending: r.pending }), pending: r.pending };
+    return { user: await this.viewAfter(actor, r.user, r.pending), pending: r.pending };
   }
 
   async deactivate(actor: Actor, userId: string, reason: string) {
     const r = await this.provisioning.deactivate(userId, reason, operationActorOf(actor), (t) => canChangeAccountStatus(actor, t, 'DEACTIVATED'));
-    return { ...toUserDto(r.user, { idpSyncPending: r.idpSyncPending }), membershipsEnded: r.membershipsEnded, rolesRevoked: r.rolesRevoked };
+    return { ...(await this.viewAfter(actor, r.user, r.idpSyncPending)), membershipsEnded: r.membershipsEnded, rolesRevoked: r.rolesRevoked };
   }
 
   async activate(actor: Actor, userId: string, reason: string): Promise<UserDto> {
     const r = await this.provisioning.activate(userId, reason, operationActorOf(actor), (t) => canChangeAccountStatus(actor, t, 'ACTIVE'));
-    return toUserDto(r.user, { idpSyncPending: r.idpSyncPending });
+    return this.viewAfter(actor, r.user, r.idpSyncPending);
   }
 
   async credentialReset(actor: Actor, userId: string): Promise<void> {
@@ -155,7 +191,7 @@ export class UsersService {
     await this.provisioning.checkPolicy(userId, (t) => firstRefusal(canSeeUser(actor, t), canManageAccount(actor, t)), { action: 'user.idp_sync', actor: by, resourceType: 'USER', resourceId: userId });
     const u = await this.prisma.client.user.findUniqueOrThrow({ where: { id: userId } });
     await this.provisioning.resyncIdentity(u, by);
-    return toUserDto(u, { idpSyncPending: false });
+    return this.viewAfter(actor, u, false); // the SUCCESS row just written clears earlier failures
   }
 
   // ── profile update (P-14, D-20) ──────────────────────────────────────────
@@ -199,7 +235,7 @@ export class UsersService {
       throw await this.uniqueConflict(err, email, dto.serviceNumber ?? undefined);
     }
     const idpSyncPending = emailChanged ? !(await this.provisioning.pushEmail(updated, operationActorOf(actor))) : false;
-    return toUserDto(updated, { idpSyncPending });
+    return this.viewAfter(actor, updated, idpSyncPending);
   }
 
   private async uniqueConflict(err: unknown, email: string | undefined, serviceNumber: string | undefined): Promise<unknown> {
