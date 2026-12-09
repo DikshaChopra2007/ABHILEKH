@@ -250,8 +250,17 @@ test('T-INT-11 the development database has exactly the repository migrations ap
   const tables = (await owner.query(`select tablename from pg_tables where schemaname='public' order by 1`)).rows.map((r) => r.tablename);
   await owner.end();
   assert.deepEqual(rows, expected.map((m) => ({ migration_name: m, done: true, not_rolled_back: true })));
-  // Explicit list: a table that no migration declares is a failure (Phase 5 added users and auth_sessions).
-  assert.deepEqual(tables, ['_prisma_migrations', 'audit_events', 'auth_sessions', 'users']);
+  // Explicit list: a table that no migration declares is a failure, and so is a missing one.
+  // Phase 4: audit_events. Phase 5: users, auth_sessions. Phase 6: departments, department_memberships,
+  // department_membership_history, roles, user_role_assignments. Phase 7 (20261209000000_cases):
+  // case_categories, cases, case_reference_sequences, case_members, case_events.
+  // Order: pg_tables.tablename is of type "name", which always sorts with the "C" collation (byte order).
+  assert.deepEqual(tables, [
+    '_prisma_migrations', 'audit_events', 'auth_sessions',
+    'case_categories', 'case_events', 'case_members', 'case_reference_sequences', 'cases',
+    'department_membership_history', 'department_memberships', 'departments',
+    'roles', 'user_role_assignments', 'users',
+  ]);
 });
 
 test('T-INT-12 no secret value from .env or .env.eval appears in any file Git would commit', () => {

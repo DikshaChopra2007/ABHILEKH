@@ -199,7 +199,7 @@ The database suites add synthetic rows to the test databases (they can't delete;
 
 ### 7.9 Remaining limitations
 
-1. The development database is still on Phase 6. T-INT-11 is pending, and migrating needs your approval of the exact SQL, a backup and a recovery plan. It also needs the before/after snapshot of §7.3, and the brief locks of §7.1.
+1. **Update 2026-12-09: resolved.** The development database was migrated to Phase 7 with approval, after a verified backup and test restore and with the before/after snapshot; T-INT-11 (updated to the 14 tables) passes. See [`DEV_DATABASE_PHASE7_MIGRATION.md`](DEV_DATABASE_PHASE7_MIGRATION.md). *Original text:* The development database is still on Phase 6. T-INT-11 is pending, and migrating needs your approval of the exact SQL, a backup and a recovery plan. It also needs the before/after snapshot of §7.3, and the brief locks of §7.1.
 2. F-1: M2–M5 must lock the case row `FOR UPDATE` first in every mutation.
 3. F-2: the accuracy of history rows is the services' responsibility.
 4. The test gaps in §7.5.

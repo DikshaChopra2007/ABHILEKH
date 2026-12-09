@@ -58,8 +58,8 @@ Sources:
 
 ### 0.4 Follow-ups (not part of M3)
 
-1. **Development database migration to Phase 7, and T-INT-11:** separate approval, with the exact SQL, expected effects and recovery plan.
-2. **Git commit of M1–M3:** separate approval.
+1. **Development database migration to Phase 7, and T-INT-11:** separate approval, with the exact SQL, expected effects and recovery plan. **Update 2026-12-09: done** with approval; T-INT-11 passes ([`DEV_DATABASE_PHASE7_MIGRATION.md`](DEV_DATABASE_PHASE7_MIGRATION.md)).
+2. **Git commit of M1–M3:** separate approval. **Update 2026-12-09: done** (`7fab687`).
 3. **Phase 8:**
    - revoke a RESTRICTED_VIEWER's document grants on removal;
    - `relatedDocumentId` in history;

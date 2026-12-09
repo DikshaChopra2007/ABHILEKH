@@ -663,7 +663,7 @@ Treat migrations as controlled operations.
 
 ## 9.1 Development database
 
-The development database is on the Phase 6 schema (all four migrations up to `20261208000000_audit_metadata_size_limit`), applied with the user's approval on 2026-12-08 after a verified backup and test restore. See `docs/versions/V1/DEV_DATABASE_PHASE6_MIGRATION.md`.
+The development database is on the Phase 7 schema (all six migrations up to `20261209000100_cases_reference_prefix_index`), applied with the user's approval on 2026-12-09 after a verified backup and test restore. See `docs/versions/V1/DEV_DATABASE_PHASE7_MIGRATION.md` (and, for the earlier Phase 6 step on 2026-12-08, `docs/versions/V1/DEV_DATABASE_PHASE6_MIGRATION.md`).
 
 Every new migration is verified on the isolated test database first.
 
@@ -1037,6 +1037,8 @@ Expected areas include:
 Do not automatically grant access to every department member.
 
 Respect the approved case lifecycle decisions.
+
+M1–M3 were accepted (M3 with follow-ups) and committed on 2026-12-09. The development database was migrated to the Phase 7 schema on 2026-12-09 with approval. M4 (authorization matrix) and M5 (lifecycle) are next; do not start them without the user's approval.
 
 ## Phase 8 — Document Management
 
