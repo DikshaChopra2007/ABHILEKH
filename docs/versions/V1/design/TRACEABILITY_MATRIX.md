@@ -81,7 +81,7 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | CASE-007 | MUST | PATCH with optimistic lock (BE §9) | cases, case_events | cases | `PATCH /cases/{id}` | `case:update`, If-Match | T-CASE-05 | P7 |
 | CASE-008 | MUST | Enums + state machine (AZ §8) | cases | cases | `PATCH /cases/{id}`, `POST /cases/{id}/status` | State gating | T-UNIT-03, T-CASE-06 | P7 |
 | CASE-009 | MUST | `case_members` (DB §4.11) | case_members | cases | `/cases/{id}/members` | Partial unique indexes | T-CASE-07, T-DB-04 | P7 |
-| CASE-010 | MUST | Member management + eligibility (AZ §6.3) | case_members | cases, authz | `POST/PATCH /cases/{id}/members*`, `/lead`, `/eligible-members` | `case.member:manage`, eligibility | T-CASE-07, 08, 13, T-AUTHZ-17, 22, 24 | P7 |
+| CASE-010 | MUST | Member management + eligibility (AZ §6.3) | case_members | cases, authz | `POST/PATCH /cases/{id}/members*`, `/lead`, `/eligible-members` | `case.member:manage`, eligibility | T-CASE-07, 08, 13, T-AUTHZ-17, 22, 24; T-CASE-F4a–F4d, T-CASE-F5a–F5c, T-CASE-F6, T-CASE-SEC01, T-CASE-SEC02 | P7 |
 | CASE-011 | MUST | Closed-row history + events + audit | case_members, case_events, audit_events | cases, audit | member endpoints | Same-transaction audit | T-CASE-09 | P7 |
 | CASE-012 | MUST | SQL authorization predicate (AZ §9) | case_members, cases, document_access_grants | cases, authz | `GET /cases` | Predicate before count; court users' `documentCount` counts granted documents only | T-AUTHZ-03, 25, T-E2E-G | P7 |
 | CASE-013 | MUST | Filters, sort allow-list, trigram index (API §7) | cases | cases | `GET /cases` | Allow-listed sort | T-CASE-10 | P7 |

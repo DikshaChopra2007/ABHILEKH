@@ -1,7 +1,7 @@
 // /departments and /departments/{id}/memberships (API_DESIGN §6). Every handler
 // declares one permission; department-scoped ones name the route's department
 // so the PermissionGuard checks THAT department (P-13) and answers 404 otherwise.
-import { Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, Patch, Post, Query, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { etag, parseIfMatch } from '../../platform/common/http/if-match';
@@ -10,8 +10,10 @@ import { RequirePermission } from '../../security/authorization/require-permissi
 import { AddMemberDto, CreateDepartmentDto, DepartmentListQueryDto, MembershipListQueryDto, ReasonDto, UpdateDepartmentDto } from './departments.dto';
 import { DepartmentsService } from './departments.service';
 import { MembershipsService } from './memberships.service';
+import { UuidParamPipe } from '../../platform/common/validation/uuid';
 
-const UUID = new ParseUUIDPipe({ version: '4' });
+// Canonical lowercase form (remediation F-2: ids are compared as strings in the policies).
+const UUID = new UuidParamPipe({ version: '4' });
 
 @ApiTags('departments')
 @ApiBearerAuth()

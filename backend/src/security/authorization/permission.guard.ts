@@ -6,6 +6,10 @@
 //   permission no role could carry 403 PERMISSION_DENIED, audited DENIED
 //   departmentParam not held       404 NOT_FOUND, audited DENIED (P-13; the
 //                                  department is neither confirmed nor denied)
+//   caseParam, and no role could   404 CASE_NOT_FOUND, audited DENIED (Phase 7: the
+//   carry the permission NOR       same answer as a case that does not exist). Anyone
+//   case:read                      who could read some case goes on to the CasePolicy,
+//                                  which answers 404 / 403 / 409 for THIS case
 //
 // The coarse check only ever REFUSES. It never authorizes a resource-level
 // action: services run the policy after loading the target (§6.2, §6.4, §7).
@@ -13,6 +17,7 @@ import { Injectable, Logger, type CanActivate, type ExecutionContext } from '@ne
 import { Reflector } from '@nestjs/core';
 import { ForbiddenError, NotVisibleError, ValidationError } from '../../platform/common/errors/domain-error';
 import { IS_PUBLIC } from '../../platform/common/http/public.decorator';
+import { canonicalUuid } from '../../platform/common/validation/uuid';
 import { AuditService } from '../audit/audit.service';
 import type { AuthenticatedRequest } from '../auth/actor';
 import { couldHold, hasInDepartment } from './permission-matrix';
@@ -41,6 +46,21 @@ export class PermissionGuard implements CanActivate {
     }
     const p = reqd.permission;
 
+    if (reqd.caseParam) {
+      if (scopeOf(p) !== 'CASE' || reqd.departmentParam) {
+        this.logger.error({ handler: `${ctx.getClass().name}.${ctx.getHandler().name}` }, 'caseParam on a non-case permission: denied');
+        throw new ForbiddenError();
+      }
+      const raw = req.params?.[reqd.caseParam];
+      if (typeof raw !== 'string' || !UUID.test(raw)) throw new ValidationError([{ field: reqd.caseParam, code: 'IS_UUID', message: 'must be a UUID' }]);
+      const c = canonicalUuid(raw); // F-1 remediation: the same lowercase form the route pipe passes on
+      if (!couldHold(actor, p) && !couldHold(actor, 'case:read')) {
+        await this.deny(reqd, 'PERMISSION_DENIED', undefined, c);
+        throw new NotVisibleError('CASE_NOT_FOUND');
+      }
+      return true;
+    }
+
     if (!couldHold(actor, p)) {
       await this.deny(reqd, 'PERMISSION_DENIED');
       throw new ForbiddenError();
@@ -52,9 +72,12 @@ export class PermissionGuard implements CanActivate {
         this.logger.error({ handler: `${ctx.getClass().name}.${ctx.getHandler().name}` }, 'departmentParam on a non-department permission: denied');
         throw new ForbiddenError();
       }
-      const d = req.params?.[reqd.departmentParam];
+      const raw = req.params?.[reqd.departmentParam];
       // The same 400 for every caller, before any authorization answer (API_DESIGN §1.5: invalid UUID → 400).
-      if (typeof d !== 'string' || !UUID.test(d)) throw new ValidationError([{ field: reqd.departmentParam, code: 'IS_UUID', message: 'must be a UUID' }]);
+      if (typeof raw !== 'string' || !UUID.test(raw)) throw new ValidationError([{ field: reqd.departmentParam, code: 'IS_UUID', message: 'must be a UUID' }]);
+      // F-2 remediation: actor department maps are keyed by the database (lowercase) form. Before,
+      // an upper-case id simply failed this check (a refusal); now it is decided like any other.
+      const d = canonicalUuid(raw);
       if (!hasInDepartment(actor, p, d)) {
         await this.deny(reqd, 'NOT_VISIBLE', d);
         throw new NotVisibleError();
@@ -63,10 +86,11 @@ export class PermissionGuard implements CanActivate {
     return true;
   }
 
-  private async deny(reqd: PermissionRequirement, reasonCode: string, departmentId?: string): Promise<void> {
+  private async deny(reqd: PermissionRequirement, reasonCode: string, departmentId?: string, caseId?: string): Promise<void> {
     if (!reqd.audit) return; // SELF permissions: every ACTIVE user holds them, so they are never refused here
     await this.audit.recordOutsideTransaction({
       action: reqd.audit, outcome: 'DENIED', reasonCode, departmentId: departmentId ?? null,
+      ...(caseId ? { caseId, resourceType: 'CASE', resourceId: caseId } : {}),
       metadata: { permission: reqd.permission, ...(departmentId ? { departmentId } : {}) },
     });
   }

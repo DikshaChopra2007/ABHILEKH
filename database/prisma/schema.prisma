@@ -136,6 +136,15 @@ model User {
   departmentsChanged     Department[]                  @relation("DepartmentStatusChangedBy")
   membershipHistoryActs  DepartmentMembershipHistory[] @relation("HistoryActor")
 
+  // Phase 7 back-relations (no columns).
+  casesCreated        Case[]       @relation("CaseCreatedBy")
+  casesArchived       Case[]       @relation("CaseArchivedBy")
+  caseMemberships     CaseMember[] @relation("CaseMemberUser")
+  caseMembersAssigned CaseMember[] @relation("CaseMemberAssignedBy")
+  caseMembersRemoved  CaseMember[] @relation("CaseMemberRemovedBy")
+  caseEventsActed     CaseEvent[]  @relation("CaseEventActor")
+  caseEventsRelated   CaseEvent[]  @relation("CaseEventRelatedUser")
+
   @@index([status])
   @@index([primaryDepartmentId])
   @@map("users")
@@ -221,6 +230,11 @@ model Department {
 
   memberships     DepartmentMembership[]
   roleAssignments UserRoleAssignment[]
+
+  // Phase 7 back-relations (no columns).
+  cases                  Case[]                  @relation("CaseOwningDepartment")
+  caseReferenceSequences CaseReferenceSequence[]
+  caseMembersVia         CaseMember[]            @relation("CaseMemberViaDepartment")
 
   @@index([status])
   @@map("departments")
@@ -329,4 +343,180 @@ model DepartmentMembershipHistory {
   @@index([membershipId, id])
   @@index([roleAssignmentId])
   @@map("department_membership_history")
+}
+
+// ============================================================================
+// Phase 7 (M1 rev. 2, APPROVED 2026-12-08; PHASE_7_M1_SCHEMA_DESIGN.md): case
+// categories, cases, reference counters, case members and case history.
+// Hand-written SQL (CHECKs, partial and functional indexes, guards G-4..G-7,
+// the reference trigger, append-only history, grants, the OTHER seed) is in
+// the migration "…_cases". Columns marked "set by trigger" are overwritten by
+// the database whatever the client sends.
+// ============================================================================
+
+enum CaseStatus {
+  NEW
+  UNDER_INVESTIGATION
+  UNDER_REVIEW
+  PENDING
+  CLOSED
+
+  @@map("case_status")
+}
+
+enum CasePriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+
+  @@map("case_priority")
+}
+
+enum CaseRole {
+  LEAD_INVESTIGATOR
+  INVESTIGATOR
+  CONTRIBUTOR
+  REVIEWER
+  RESTRICTED_VIEWER
+
+  @@map("case_role")
+}
+
+/// Case categories (D-16, Q-13). code and is_system are immutable; OTHER is
+/// the only system category and can never be deactivated.
+model CaseCategory {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code        String   @unique @db.VarChar(40)
+  name        String   @db.VarChar(100)
+  description String?  @db.VarChar(500)
+  isActive    Boolean  @default(true) @map("is_active")
+  sortOrder   Int      @default(0) @map("sort_order")
+  isSystem    Boolean  @default(false) @map("is_system")
+  /// Set by trigger.
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Set by trigger.
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  cases Case[]
+
+  @@map("case_categories")
+}
+
+/// Cases. reference_number is assigned by the database (Q-12, Δ6): never send
+/// it. Lead = the single active LEAD_INVESTIGATOR row in case_members (G-7).
+model Case {
+  id                 String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Assigned by the trigger cases_assign_reference; a supplied value is refused.
+  referenceNumber    String       @unique @default(dbgenerated()) @map("reference_number") @db.VarChar(40)
+  title              String       @db.VarChar(300)
+  description        String?
+  categoryId         String       @map("category_id") @db.Uuid
+  owningDepartmentId String       @map("owning_department_id") @db.Uuid
+  priority           CasePriority @default(MEDIUM)
+  status             CaseStatus   @default(NEW)
+  /// Set by trigger.
+  statusChangedAt    DateTime     @default(now()) @map("status_changed_at") @db.Timestamptz(3)
+  /// Set by trigger.
+  closedAt           DateTime?    @map("closed_at") @db.Timestamptz(3)
+  isArchived         Boolean      @default(false) @map("is_archived")
+  /// Set by trigger.
+  archivedAt         DateTime?    @map("archived_at") @db.Timestamptz(3)
+  archivedById       String?      @map("archived_by") @db.Uuid
+  archiveReason      String?      @map("archive_reason") @db.VarChar(1000)
+  createdById        String       @map("created_by") @db.Uuid
+  /// Set by trigger.
+  createdAt          DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Set by trigger.
+  updatedAt          DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  /// Set by trigger: OLD + 1 on every UPDATE (ETag / If-Match).
+  rowVersion         Int          @default(1) @map("row_version")
+
+  category         CaseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  owningDepartment Department   @relation("CaseOwningDepartment", fields: [owningDepartmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  archivedBy       User?        @relation("CaseArchivedBy", fields: [archivedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdBy        User         @relation("CaseCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  members CaseMember[]
+  events  CaseEvent[]
+
+  @@index([owningDepartmentId, isArchived, status])
+  @@index([status, priority])
+  @@index([createdAt(sort: Desc)])
+  @@index([updatedAt(sort: Desc)])
+  @@index([categoryId])
+  @@index([createdById])
+  // Prefix search on reference_number (non-C collation): a hand-written PARTIAL
+  // varchar_pattern_ops index (migration …_cases_reference_prefix_index). Prisma
+  // 7.10.1 writes a B-tree operator class but does not read it back, so declaring
+  // it here causes permanent drift; partial indexes are ignored (T-DB-12a).
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin, map: "cases_title_trgm_idx")
+  @@map("cases")
+}
+
+/// Per-department, per-year reference counters (Q-12). Written ONLY by the
+/// SECURITY DEFINER trigger on cases; abhilekh_app has no privilege here (Δ6).
+model CaseReferenceSequence {
+  departmentId String @map("department_id") @db.Uuid
+  year         Int    @db.SmallInt
+  lastValue    Int    @map("last_value")
+
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([departmentId, year])
+  @@map("case_reference_sequences")
+}
+
+/// Individual case membership (Q-02). Rows are never deleted; a row is closed
+/// once (removed_at, removed_by, end_cause) and never changes again. A role
+/// change closes the row and inserts a new one. Partial unique indexes (one
+/// active row per user and case, one active lead) are hand-written.
+model CaseMember {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId          String    @map("case_id") @db.Uuid
+  userId          String    @map("user_id") @db.Uuid
+  caseRole        CaseRole  @map("case_role")
+  viaDepartmentId String    @map("via_department_id") @db.Uuid
+  responsibility  String?   @db.VarChar(500)
+  assignedById    String    @map("assigned_by") @db.Uuid
+  /// Set by trigger.
+  assignedAt      DateTime  @default(now()) @map("assigned_at") @db.Timestamptz(3)
+  /// Set by trigger when the row is closed.
+  removedAt       DateTime? @map("removed_at") @db.Timestamptz(3)
+  removedById     String?   @map("removed_by") @db.Uuid
+  removalReason   String?   @map("removal_reason") @db.VarChar(500)
+  /// REMOVED | ROLE_CHANGED | LEAD_CHANGED (Δ2).
+  endCause        String?   @map("end_cause") @db.VarChar(32)
+
+  case          Case       @relation(fields: [caseId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  user          User       @relation("CaseMemberUser", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  viaDepartment Department @relation("CaseMemberViaDepartment", fields: [viaDepartmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  assignedBy    User       @relation("CaseMemberAssignedBy", fields: [assignedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  removedBy     User?      @relation("CaseMemberRemovedBy", fields: [removedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([caseId, assignedAt])
+  @@map("case_members")
+}
+
+/// Case history (CASE-014): the members' timeline, append-only. NOT an audit
+/// trail; audit_events stays the only audit record. related_document_id
+/// arrives with documents in Phase 8 (Δ3).
+model CaseEvent {
+  id            BigInt   @id @default(autoincrement())
+  caseId        String   @map("case_id") @db.Uuid
+  eventType     String   @map("event_type") @db.VarChar(64)
+  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  /// Set by trigger.
+  occurredAt    DateTime @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  summary       String   @db.VarChar(500)
+  details       Json?
+  relatedUserId String?  @map("related_user_id") @db.Uuid
+  requestId     String?  @map("request_id") @db.VarChar(64)
+
+  case        Case  @relation(fields: [caseId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actor       User? @relation("CaseEventActor", fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  relatedUser User? @relation("CaseEventRelatedUser", fields: [relatedUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([caseId, id(sort: Desc)])
+  @@map("case_events")
 }

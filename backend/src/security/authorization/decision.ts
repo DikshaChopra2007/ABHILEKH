@@ -27,6 +27,8 @@ const DETAILS: Record<string, string> = {
   NOT_A_MEMBER: 'The user has no active membership of this department.',
   NOT_DEACTIVATED: 'Only a deactivated user can be activated.',
   ROLE_REQUIRES_DEPARTMENT: 'Department roles need a department.',
+  CASE_ROLE_FORBIDDEN: 'Your role on this case does not permit this action.',
+  CASE_READ_ONLY: 'The case is closed or archived and cannot be changed.',
 };
 
 export function detailFor(reason: string): string | undefined {

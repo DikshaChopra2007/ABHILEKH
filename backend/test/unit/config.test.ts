@@ -9,6 +9,7 @@ const PROD = {
   ...S3, APP_ENV: 'production', DATABASE_URL: 'postgresql://abhilekh_app:pw@db:5432/abhilekh',
   OIDC_ISSUER: 'https://id.example.internal/realms/abhilekh', S3_ENDPOINT: 'https://s3.example.internal',
   KC_BACKEND_ADMIN_CLIENT_SECRET: 'unit-test-admin-client-secret',
+  CURSOR_SIGNING_KEY: 'unit-test-cursor-signing-key-0123456789abcdef',
 };
 
 function problems(env: Record<string, string>): string[] {
@@ -37,6 +38,9 @@ test('B-CFG-02 production fails closed: DB URL, https issuer, https S3, scanning
   assert.ok(keys({ ...PROD, OIDC_ISSUER: 'http://id.example.internal/realms/abhilekh' }).includes('OIDC_ISSUER'));
   assert.ok(keys({ ...PROD, SCAN_MODE: 'disabled' }).includes('SCAN_MODE'));
   assert.ok(keys({ ...PROD, S3_ENDPOINT: 'http://s3.example.internal' }).includes('S3'));
+  const { CURSOR_SIGNING_KEY: _k, ...noCursorKey } = PROD; // Phase 7 M3: history cursors are HMAC-signed
+  assert.ok(keys(noCursorKey).includes('CURSOR_SIGNING_KEY'));
+  assert.ok(keys({ ...PROD, CURSOR_SIGNING_KEY: 'too-short' }).includes('CURSOR_SIGNING_KEY'));
 });
 
 test('B-CFG-03 invalid values are reported by key name only; values (secrets) are never printed', () => {

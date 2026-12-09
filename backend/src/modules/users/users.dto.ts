@@ -5,6 +5,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsEmail, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength, ValidateIf } from 'class-validator';
 import { SearchQueryDto } from '../../platform/common/http/paging';
 import { ROLE_CODES, type RoleCode } from '../../security/authorization/roles';
+import { CanonicalUuid } from '../../platform/common/validation/uuid';
 
 const NOT_BLANK = /\S/;
 
@@ -30,7 +31,7 @@ export class ProvisionUserDto {
   serviceNumber?: string;
 
   @ApiPropertyOptional({ format: 'uuid', description: 'Omitted only by a Super Admin provisioning a platform-only user (D-10)' })
-  @IsOptional() @IsUUID('all')
+  @CanonicalUuid() @IsOptional() @IsUUID('all')
   departmentId?: string;
 
   @ApiProperty({ enum: ROLE_CODES, isArray: true })
@@ -56,7 +57,7 @@ export class UpdateUserDto {
   email?: string;
 
   @ApiPropertyOptional({ format: 'uuid', nullable: true, type: String, description: 'Super Admin only (D-20)' })
-  @IsOptional() @ValidateIf((_, v) => v !== null) @IsUUID('all')
+  @CanonicalUuid() @IsOptional() @ValidateIf((_, v) => v !== null) @IsUUID('all')
   primaryDepartmentId?: string | null;
 }
 
@@ -72,13 +73,13 @@ export class GrantRoleDto {
   role!: RoleCode;
 
   @ApiPropertyOptional({ format: 'uuid', nullable: true, type: String, description: 'Required for department roles; null for platform roles' })
-  @IsOptional() @ValidateIf((_, v) => v !== null) @IsUUID('all')
+  @CanonicalUuid() @IsOptional() @ValidateIf((_, v) => v !== null) @IsUUID('all')
   departmentId?: string | null;
 }
 
 export class UserListQueryDto extends SearchQueryDto {
   @ApiPropertyOptional({ format: 'uuid' })
-  @IsOptional() @IsUUID('all')
+  @CanonicalUuid() @IsOptional() @IsUUID('all')
   departmentId?: string;
 
   @ApiPropertyOptional({ enum: ['PENDING_PROVISIONING', 'ACTIVE', 'DEACTIVATED'] })

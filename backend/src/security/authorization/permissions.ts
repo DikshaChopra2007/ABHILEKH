@@ -39,6 +39,7 @@ export const PERMISSIONS = {
   'role:assign-department-admin': 'PLATFORM',
   'role:assign-department': 'DEPARTMENT',
   'audit:read': 'PLATFORM', // defined in Phase 6; the audit API is Phase 9
+  'category:manage': 'PLATFORM', // Phase 7 (D-16, Q-13): case categories; document categories in Phase 8
 
   // ---- Case creation (§7.1): IO in the owning department only
   'case:create': 'DEPARTMENT',

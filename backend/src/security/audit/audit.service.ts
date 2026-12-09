@@ -47,6 +47,21 @@ const METADATA_ALLOW_LIST = {
   'department.membership_add': ['membershipId', 'departmentId', 'userId', 'reinstated', 'permission'],
   'department.membership_end': ['membershipId', 'departmentId', 'userId', 'reason', 'cause', 'rolesRevoked', 'primaryCleared', 'permission'],
   'system.bootstrap_super_admin': ['username', 'stage', 'idpError'],
+  // Phase 7 (M1 design §7.1, approved 2026-12-08). Flat keys with a `fields` list (Δ4).
+  // No LONG_STRING_LIMITS entry: descriptions and reasons are cut at 500 in the audit copy
+  // only; cases and case_events keep the complete text.
+  'case.create': ['referenceNumber', 'categoryCode', 'priority', 'permission'],
+  'case.read': ['permission'],
+  'case.update': ['fields', 'titleBefore', 'titleAfter', 'descriptionBefore', 'descriptionAfter', 'categoryBefore', 'categoryAfter', 'priorityBefore', 'priorityAfter', 'permission'],
+  'case.status_change': ['statusBefore', 'statusAfter', 'reason', 'permission'],
+  'case.archive': ['reason', 'permission'],
+  'case.reopen': ['reason', 'wasArchived', 'permission'],
+  'case.member_add': ['memberId', 'userId', 'caseRole', 'viaDepartmentId', 'crossDepartment', 'permission'],
+  'case.member_role_change': ['memberIdBefore', 'memberIdAfter', 'userId', 'caseRoleBefore', 'caseRoleAfter', 'responsibilityChanged', 'permission'],
+  'case.member_remove': ['memberId', 'userId', 'caseRole', 'reason', 'permission'],
+  'case.lead_assign': ['previousLeadUserId', 'newLeadUserId', 'previousLeadOutcome', 'viaDepartmentId', 'reason', 'permission'],
+  'category.create': ['code', 'name', 'permission'],
+  'category.update': ['fields', 'nameBefore', 'nameAfter', 'descriptionBefore', 'descriptionAfter', 'isActiveBefore', 'isActiveAfter', 'sortOrderBefore', 'sortOrderAfter', 'permission'],
 } as const satisfies Record<string, readonly string[]>;
 
 export type AuditAction = keyof typeof METADATA_ALLOW_LIST;
@@ -54,9 +69,10 @@ export type AuditAction = keyof typeof METADATA_ALLOW_LIST;
 /**
  * Actions recorded only as refusals (AUDIT_AND_SECURITY_DESIGN §2.2): successful reads of
  * metadata are not audited by design. A SUCCESS or FAILURE row for one is a coding error.
- * user.read and department.read approved 2026-12-07 (M1–M4 audit).
+ * user.read and department.read approved 2026-12-07 (M1–M4 audit); case.read approved with the
+ * Phase 7 M1 design (2026-12-08): every refused read of a case, its members or its history.
  */
-export const DENIED_ONLY_ACTIONS: ReadonlySet<AuditAction> = new Set<AuditAction>(['user.read', 'department.read']);
+export const DENIED_ONLY_ACTIONS: ReadonlySet<AuditAction> = new Set<AuditAction>(['user.read', 'department.read', 'case.read']);
 
 export interface AuditActorInput {
   type: 'USER' | 'SYSTEM' | 'ANONYMOUS';
@@ -76,6 +92,8 @@ export interface AuditEventInput {
   resourceId?: string;
   /** Context column: the department the action concerns (searchable trail, §2.1). */
   departmentId?: string | null;
+  /** Context column: the case the action concerns (Phase 7). No foreign key, so a refused id can be recorded. */
+  caseId?: string | null;
   metadata?: Record<string, unknown>;
 }
 
@@ -181,6 +199,7 @@ export class AuditService {
       resourceType: event.resourceType ?? null,
       resourceId: event.resourceId ?? null,
       departmentId: event.departmentId ?? null,
+      caseId: event.caseId ?? null,
       requestId: ctx?.requestId ?? null,
       ipAddress: ctx?.ip ?? null,
       userAgent: ctx?.userAgent ?? null,

@@ -9,6 +9,7 @@
 //     (databaseUrl), so the password exists only once in .env;
 //   - all S3 settings are parsed and validated by the storage package
 //     (storageConfigFromEnv), the single owner of the provider-neutral S3_* contract.
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { databaseUrl } from 'abhilekh-database';
 import { storageConfigFromEnv, type StorageConfig } from 'abhilekh-storage';
@@ -35,6 +36,12 @@ export interface AppConfig {
   health: { checkTimeoutMs: number; checkRetries: number; startupGraceMs: number };
   log: { level: string };
   swagger: { enabled: boolean };
+  /**
+   * HMAC key for opaque pagination cursors (API_DESIGN §1.3; case history from Phase 7 M3).
+   * CURSOR_SIGNING_KEY is required in production; elsewhere a random per-process key is used
+   * when it is unset (cursors then stop working after a restart, which only costs a reload).
+   */
+  cursor: { signingKey: Buffer };
 }
 
 export class ConfigValidationError extends Error {
@@ -72,6 +79,7 @@ const schema = z.object({
   HEALTH_STARTUP_GRACE_MS: int(0, 600000).default(120000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   SWAGGER_ENABLED: bool.optional(),
+  CURSOR_SIGNING_KEY: z.string().min(32).max(512).optional(),
 });
 
 type Env = Record<string, string | undefined>;
@@ -112,6 +120,7 @@ export function loadConfig(env: Env): AppConfig {
   if (production && !e.KC_BACKEND_ADMIN_CLIENT_SECRET) problems.push('KC_BACKEND_ADMIN_CLIENT_SECRET: required in production');
   const allowedAzp = e.OIDC_ALLOWED_AZP.split(',').map((s) => s.trim()).filter(Boolean);
 
+  if (production && !e.CURSOR_SIGNING_KEY) problems.push('CURSOR_SIGNING_KEY: required in production');
   if (production && e.SCAN_MODE !== 'required') problems.push('SCAN_MODE: must be "required" in production (Q-08)');
 
   const corsOrigins = e.APP_CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean);
@@ -149,5 +158,6 @@ export function loadConfig(env: Env): AppConfig {
     health: { checkTimeoutMs: e.HEALTH_CHECK_TIMEOUT_MS, checkRetries: e.HEALTH_CHECK_RETRIES, startupGraceMs: e.HEALTH_STARTUP_GRACE_MS },
     log: { level: e.LOG_LEVEL },
     swagger: { enabled: e.SWAGGER_ENABLED ?? !production },
+    cursor: { signingKey: e.CURSOR_SIGNING_KEY ? Buffer.from(e.CURSOR_SIGNING_KEY, 'utf8') : randomBytes(32) },
   };
 }

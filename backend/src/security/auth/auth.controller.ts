@@ -8,6 +8,7 @@ import { AllowEndedSession } from '../../platform/common/http/public.decorator';
 import { RequirePermission } from '../authorization/require-permission.decorator';
 import { CurrentActor, type Actor } from './actor';
 import { AuthSessionService } from './auth-session.service';
+import { CanonicalUuid } from '../../platform/common/validation/uuid';
 
 class MeDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
@@ -26,7 +27,7 @@ class MeDto {
 export class UpdateMeDto {
   @ApiProperty({ format: 'uuid', nullable: true, type: String })
   @ValidateIf((_o, v) => v !== null)
-  @IsUUID('all')
+  @CanonicalUuid() @IsUUID('all')
   primaryDepartmentId!: string | null;
 }
 

@@ -2,7 +2,7 @@
 // The guard's check is coarse (it only refuses); the services decide per target,
 // under the target's row lock (§6.2, P-14). Department-scoped visibility is the
 // service's job here: the department is not in the route (P-13, 404).
-import { Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, Patch, Post, Query, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { etag, parseIfMatch } from '../../platform/common/http/if-match';
@@ -11,8 +11,10 @@ import { RequirePermission } from '../../security/authorization/require-permissi
 import { ROLE_CODES, ROLES } from '../../security/authorization/roles';
 import { GrantRoleDto, ProvisionUserDto, UpdateUserDto, UserListQueryDto, UserReasonDto } from './users.dto';
 import { UsersService } from './users.service';
+import { UuidParamPipe } from '../../platform/common/validation/uuid';
 
-const UUID = new ParseUUIDPipe({ version: '4' });
+// Canonical lowercase form (remediation F-2: ids are compared as strings in the policies).
+const UUID = new UuidParamPipe({ version: '4' });
 
 @ApiTags('users')
 @ApiBearerAuth()

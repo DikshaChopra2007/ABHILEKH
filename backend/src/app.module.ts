@@ -19,6 +19,7 @@ import { AuditModule } from './security/audit/audit.module';
 import { AuthModule } from './security/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
 import { DepartmentsModule } from './modules/departments/departments.module';
+import { CasesModule } from './modules/cases/cases.module';
 
 @Module({})
 export class AppModule {
@@ -36,6 +37,7 @@ export class AppModule {
         AuthModule, // registers the global guards: every route needs a valid token unless @Public()
         UsersModule,
         DepartmentsModule,
+        CasesModule,
         ...extraImports,
       ],
     };

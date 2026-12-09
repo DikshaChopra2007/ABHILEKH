@@ -3,6 +3,7 @@
 // policy decides on cannot change before commit (§6.2, P-14).
 import type { Prisma } from 'abhilekh-database';
 import { NotVisibleError } from '../../platform/common/errors/domain-error';
+import { canonicalUuid } from '../../platform/common/validation/uuid';
 import type { TargetSnapshot, UserStatusValue } from './admin-rules';
 import { isRoleCode } from './roles';
 
@@ -15,9 +16,14 @@ export async function lockUser(tx: Pick<Prisma.TransactionClient, '$queryRaw'>, 
   return rows[0].status;
 }
 
-export async function loadTargetSnapshot(tx: Tx, userId: string): Promise<TargetSnapshot> {
-  const [status] = await tx.$queryRaw<Array<{ status: UserStatusValue }>>`SELECT status::text AS status FROM users WHERE id = ${userId}::uuid`;
+/**
+ * The snapshot's userId is the id as the DATABASE returns it (canonical lowercase), never the
+ * caller's spelling of it: policies compare it with the actor's id (rule 1, remediation F-2).
+ */
+export async function loadTargetSnapshot(tx: Tx, requestedUserId: string): Promise<TargetSnapshot> {
+  const [status] = await tx.$queryRaw<Array<{ id: string; status: UserStatusValue }>>`SELECT id::text AS id, status::text AS status FROM users WHERE id = ${canonicalUuid(requestedUserId)}::uuid`;
   if (!status) throw new NotVisibleError('USER_NOT_FOUND');
+  const userId = status.id;
   // Sequential: one transaction is one connection; concurrent queries on it are not allowed.
   const grants = await tx.userRoleAssignment.findMany({ where: { userId, revokedAt: null }, select: { roleCode: true, departmentId: true } });
   const memberships = await tx.departmentMembership.findMany({ where: { userId, status: 'ACTIVE' }, select: { departmentId: true } });

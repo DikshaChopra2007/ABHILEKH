@@ -61,6 +61,7 @@ const EXPECTED_ADMIN: Record<string, Partial<Record<RoleCode, Cell>>> = {
   'role:assign-department': { SUPER_ADMIN: 'ALL', DEPARTMENT_ADMIN: 'DEPT' },
   'audit:read': { AUDITOR: 'YES' },
   'case:create': { INVESTIGATING_OFFICER: 'DEPT' },
+  'category:manage': { SUPER_ADMIN: 'YES' }, // Phase 7 (D-16, Q-13)
 };
 
 test('T-AUTHZ-U01 every §6.1 administrative cell, for every role', () => {
@@ -116,7 +117,7 @@ test('T-AUTHZ-U06 department roles never hold ALL; only SUPER_ADMIN has ALL cell
 });
 
 test('T-AUTHZ-U07 D-8, D-5, D-8a, D-20, D-10: SA-only platform permissions', () => {
-  for (const p of ['user:deactivate', 'user:activate', 'department.member:add-existing', 'user:set-primary-department', 'user:provision-platform', 'role:assign-department-admin', 'role:assign-platform'] as Permission[]) {
+  for (const p of ['user:deactivate', 'user:activate', 'department.member:add-existing', 'user:set-primary-department', 'user:provision-platform', 'role:assign-department-admin', 'role:assign-platform', 'category:manage'] as Permission[]) {
     for (const r of ROLE_CODES) assert.equal(cell(r, p) !== undefined, r === 'SUPER_ADMIN', `${r} × ${p}`);
   }
 });

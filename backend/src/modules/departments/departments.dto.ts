@@ -6,6 +6,7 @@ import { IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } fro
 import { SearchQueryDto } from '../../platform/common/http/paging';
 import { ROLE_CODES } from '../../security/authorization/roles';
 import { MaxCodePoints } from '../../platform/common/validation/max-code-points';
+import { CanonicalUuid } from '../../platform/common/validation/uuid';
 
 const NOT_BLANK = /\S/;
 
@@ -42,7 +43,7 @@ export class ReasonDto {
 
 export class AddMemberDto {
   @ApiProperty({ format: 'uuid' })
-  @IsUUID('all')
+  @CanonicalUuid() @IsUUID('all')
   userId!: string;
 }
 

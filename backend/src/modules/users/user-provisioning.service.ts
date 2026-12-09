@@ -37,6 +37,7 @@ import { RequestContext } from '../../platform/common/context/request-context';
 import { takeSuperAdminLock, wouldRemoveLastSuperAdmin } from '../../security/authorization/super-admin-lock';
 import { endMembershipInTx } from '../departments/memberships.service';
 import { historyActor, type OperationActor } from '../../security/auth/operation-actor';
+import { sameId } from '../../platform/common/validation/uuid';
 
 export interface ProvisionInput {
   username: string;
@@ -468,7 +469,7 @@ export class UserProvisioningService {
 
   private assertNotSelf(userId: string, by: OperationActor): void {
     // AUTHORIZATION_DESIGN §6.2 rule 1: nobody changes their own status, Super Admins included.
-    if (by.type === 'USER' && by.userId === userId) throw new ForbiddenError('SELF_MODIFICATION_FORBIDDEN', 'You cannot change your own account status.');
+    if (by.type === 'USER' && sameId(by.userId, userId)) throw new ForbiddenError('SELF_MODIFICATION_FORBIDDEN', 'You cannot change your own account status.');
   }
 
   private reason(reason: string): string {

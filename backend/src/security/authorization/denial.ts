@@ -14,7 +14,8 @@ import { errorFor, type Decision } from './decision';
 export type DenialEvent = Omit<AuditEventInput, 'outcome' | 'reasonCode'>;
 
 export class AuditedDenial extends Error {
-  constructor(readonly error: DomainError, readonly event: DenialEvent) {
+  /** reasonCode: the audit row's reason when it differs from the client-facing code (a 404 that hides why). */
+  constructor(readonly error: DomainError, readonly event: DenialEvent, readonly reasonCode?: string) {
     super(error.message);
     this.name = 'AuditedDenial';
   }
@@ -22,12 +23,12 @@ export class AuditedDenial extends Error {
 
 /** Throws an AuditedDenial for a non-ALLOW decision. */
 export function requireAllowed(d: Decision, event: DenialEvent): void {
-  if (d.kind !== 'ALLOW') throw new AuditedDenial(errorFor(d), event);
+  if (d.kind !== 'ALLOW') throw new AuditedDenial(errorFor(d), event, d.reason);
 }
 
 /** Throws an AuditedDenial carrying a ready DomainError (for state refusals such as LAST_SUPER_ADMIN). */
-export function refuse(error: DomainError, event: DenialEvent): never {
-  throw new AuditedDenial(error, event);
+export function refuse(error: DomainError, event: DenialEvent, reasonCode?: string): never {
+  throw new AuditedDenial(error, event, reasonCode);
 }
 
 export async function withDenialAudit<T>(audit: AuditService, fn: () => Promise<T>): Promise<T> {
@@ -35,7 +36,7 @@ export async function withDenialAudit<T>(audit: AuditService, fn: () => Promise<
     return await fn();
   } catch (e) {
     if (!(e instanceof AuditedDenial)) throw e;
-    await audit.recordOutsideTransaction({ ...e.event, outcome: 'DENIED', reasonCode: e.error.code });
+    await audit.recordOutsideTransaction({ ...e.event, outcome: 'DENIED', reasonCode: e.reasonCode ?? e.error.code });
     throw e.error;
   }
 }

@@ -28,6 +28,7 @@ const SUPER_ADMIN: Row = {
   'user:read': 'ALL', 'user:provision': 'ALL', 'user:provision-platform': 'YES', 'user:update': 'ALL',
   'user:deactivate': 'YES', 'user:activate': 'YES', 'user:set-primary-department': 'YES',
   'role:assign-platform': 'YES', 'role:assign-department-admin': 'YES', 'role:assign-department': 'ALL',
+  'category:manage': 'YES', // Phase 7: D-16, Q-13 (approved). Reference data only, no case access.
   // No audit:read (Q-15). No case or document permission (SCOPE §3).
 };
 
@@ -116,7 +117,14 @@ export function couldHold(subject: AuthorizationSubject, p: Permission): boolean
   switch (PERMISSIONS[p]) {
     case 'SELF': return true;
     case 'PLATFORM': return hasPlatform(subject, p);
-    case 'DEPARTMENT': return hasEverywhere(subject, p) || departmentsWith(subject, p).length > 0;
+    case 'DEPARTMENT':
+      if (hasEverywhere(subject, p) || departmentsWith(subject, p).length > 0) return true;
+      // D-M2-1 (approved 2026-12-08): an IO of an INACTIVE department reaches the service, which
+      // answers 409 DEPARTMENT_INACTIVE for that department (D-17, AUTHORIZATION_DESIGN §6.5),
+      // whatever roles the caller holds elsewhere. The guard still grants nothing; the service
+      // requires hasInDepartment() for an ACTIVE department before any case is created.
+      if (p === 'case:create') for (const roles of subject.readOnlyDepartmentRoles.values()) if (roles.has('INVESTIGATING_OFFICER')) return true;
+      return false;
     case 'CASE': {
       for (const r of subject.platformRoles) if (cell(r, p) === 'CASE') return true;
       for (const roles of subject.departmentRoles.values()) for (const r of roles) if (cell(r, p) === 'CASE') return true;

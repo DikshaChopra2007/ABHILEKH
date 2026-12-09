@@ -72,7 +72,9 @@ test('T-DB-18 Phase 6 objects exist: CHECKs, indexes, triggers, guards, seed (M0
     'user_role_assignments_user_active_idx','user_role_assignments_department_active_idx','user_role_assignments_platform_active_idx') order by 1`)).map((r) => r.indexname);
   assert.equal(idx.length, 5);
   assert.match((await q(`select indexdef from pg_indexes where indexname = 'user_role_assignments_active_uq'`))[0].indexdef, /NULLS NOT DISTINCT WHERE \(revoked_at IS NULL\)/);
-  const constraintTriggers = (await q(`select tgname from pg_trigger where tgconstraint <> 0 and tgname not like 'RI_%' order by 1`)).map((r) => r.tgname);
+  // Scoped to the Phase 6 tables: Phase 7 adds its own (G-7, checked by T-DB-31).
+  const constraintTriggers = (await q(`select tgname from pg_trigger where tgconstraint <> 0 and tgname not like 'RI_%'
+    and tgrelid in ('users'::regclass, 'department_memberships'::regclass, 'user_role_assignments'::regclass) order by 1`)).map((r) => r.tgname);
   assert.deepEqual(constraintTriggers, ['department_memberships_deactivated_user', 'department_memberships_primary_active',
     'user_role_assignments_deactivated_user', 'users_deactivated_holds_nothing', 'users_primary_department_active']);
   const seed = await q(`select code, scope from roles order by code`);

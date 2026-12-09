@@ -8,6 +8,7 @@ import { ALLOW, conflict, forbidden, notVisible, unprocessable, type Decision } 
 import { hasEverywhere, hasInDepartment, hasPlatform } from './permission-matrix';
 import { ADMINISTRATIVE_ROLES, isOperationalRole, ROLES, type RoleCode } from './roles';
 import type { AuthorizationSubject } from './subject';
+import { sameId } from '../../platform/common/validation/uuid';
 
 export type UserStatusValue = 'PENDING_PROVISIONING' | 'ACTIVE' | 'DEACTIVATED';
 
@@ -28,7 +29,8 @@ export const isSuperAdmin = (s: AuthorizationSubject): boolean => s.platformRole
 
 /** Rule 1. */
 export function notSelf(actor: AuthorizationSubject, target: { userId: string }): Decision {
-  return actor.userId === target.userId ? forbidden('SELF_MODIFICATION_FORBIDDEN') : ALLOW;
+  // sameId: letter case never separates two spellings of one UUID (remediation F-2).
+  return sameId(actor.userId, target.userId) ? forbidden('SELF_MODIFICATION_FORBIDDEN') : ALLOW;
 }
 
 /** Which permission a grant or revoke of `role` needs (§6.1 role:assign-*). */

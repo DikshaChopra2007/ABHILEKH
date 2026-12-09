@@ -663,17 +663,13 @@ Treat migrations as controlled operations.
 
 ## 9.1 Development database
 
-The development database is currently on the Phase 5 schema.
+The development database is on the Phase 6 schema (all four migrations up to `20261208000000_audit_metadata_size_limit`), applied with the user's approval on 2026-12-08 after a verified backup and test restore. See `docs/versions/V1/DEV_DATABASE_PHASE6_MIGRATION.md`.
 
-The Phase 6 migration has been verified against the isolated test database.
+Every new migration is verified on the isolated test database first.
 
-**Do not migrate the development database unless the user explicitly approves that specific migration.**
+**Do not migrate the development database unless the user explicitly approves that specific migration** (present its exact SQL, expected effects and recovery plan first).
 
-The current instruction is to leave the development database untouched.
-
-A development backend may return 503 for authenticated requests because the committed Phase 6 code expects the Phase 6 schema while the development database remains at Phase 5.
-
-Do not treat this alone as proof of a code defect.
+If the committed code ever expects a newer schema than the development database has, authenticated requests may return 503. Do not treat this alone as proof of a code defect.
 
 ## 9.2 Test database
 
@@ -958,7 +954,7 @@ The approved decisions include the DENIED-only audit actions:
 - `department.read`
 - `user.read`
 
-The development database migration remains unapproved. Leave the development database untouched.
+The development database was migrated to the Phase 6 schema on 2026-12-08 with approval. Phase 6 was accepted and committed on 2026-12-08.
 
 Remaining Phase 6 milestones:
 
