@@ -1,5 +1,5 @@
 // /cases and /case-categories (API_DESIGN §5, §7, §8). Phase 7 M2: create, view, list, update;
-// categories. M3: members, eligible members, lead swap, history. Every handler declares one permission (P-12). Routes naming one case pass
+// categories. M3: members, eligible members, lead swap, history. M5: status, archive, reopen. Every handler declares one permission (P-12). Routes naming one case pass
 // caseParam, so a caller whose roles can never carry the permission (SA, AUDITOR) gets the
 // same 404 as for a case that does not exist (T-AUTHZ-11, 12, 23). The service's CasePolicy
 // decides the rest after loading the case.
@@ -14,7 +14,7 @@ import { RequirePermission } from '../../security/authorization/require-permissi
 import { CaseCategoriesService } from './case-categories.service';
 import { AddMemberDto, AssignLeadDto, ChangeMemberDto, EligibleMembersQueryDto, HistoryQueryDto, MemberListQueryDto, RemoveMemberDto } from './case-members.dto';
 import { CaseMembersService } from './case-members.service';
-import { CaseListQueryDto, CategoryListQueryDto, CreateCaseDto, CreateCategoryDto, UpdateCaseDto, UpdateCategoryDto } from './cases.dto';
+import { CaseListQueryDto, CategoryListQueryDto, ChangeStatusDto, CreateCaseDto, CreateCategoryDto, LifecycleReasonDto, UpdateCaseDto, UpdateCategoryDto } from './cases.dto';
 import { CasesService } from './cases.service';
 
 // Any UUID version, as the PermissionGuard accepts (D-M2-4): a malformed id is the same 400 for
@@ -65,6 +65,39 @@ export class CasesController {
   async update(@CurrentActor() actor: Actor, @Param('caseId', UUID) id: string, @Body() dto: UpdateCaseDto, @Headers('if-match') ifMatch: string | undefined, @Res({ passthrough: true }) res: Response) {
     requireSomeField(dto);
     const c = await this.cases.update(actor, id, dto, ifMatch);
+    res.setHeader('ETag', etag(c.rowVersion));
+    return c;
+  }
+
+  // Lifecycle (M5, Q-04). Concurrency: the case row is locked and `expectedStatus` guards a status
+  // change (409 STATUS_CHANGED_CONCURRENTLY); no If-Match on these routes (API_DESIGN §1, §7).
+
+  @Post(':caseId/status')
+  @HttpCode(200)
+  @RequirePermission('case:change-status', { audit: 'case.status_change', caseParam: 'caseId' })
+  @ApiOperation({ summary: 'Change the case status (Lead only; Q-04 state machine; reason required to close)' })
+  async changeStatus(@CurrentActor() actor: Actor, @Param('caseId', UUID) id: string, @Body() dto: ChangeStatusDto, @Res({ passthrough: true }) res: Response) {
+    const c = await this.cases.changeStatus(actor, id, dto);
+    res.setHeader('ETag', etag(c.rowVersion));
+    return c;
+  }
+
+  @Post(':caseId/archive')
+  @HttpCode(200)
+  @RequirePermission('case:archive', { audit: 'case.archive', caseParam: 'caseId' })
+  @ApiOperation({ summary: "Archive a CLOSED case with a reason (Lead or the owning department's Department Admin); nothing is deleted" })
+  async archive(@CurrentActor() actor: Actor, @Param('caseId', UUID) id: string, @Body() dto: LifecycleReasonDto, @Res({ passthrough: true }) res: Response) {
+    const c = await this.cases.archive(actor, id, dto);
+    res.setHeader('ETag', etag(c.rowVersion));
+    return c;
+  }
+
+  @Post(':caseId/reopen')
+  @HttpCode(200)
+  @RequirePermission('case:reopen', { audit: 'case.reopen', caseParam: 'caseId' })
+  @ApiOperation({ summary: "Reopen a CLOSED or archived case to UNDER_INVESTIGATION with a reason (owning department's Department Admin only)" })
+  async reopen(@CurrentActor() actor: Actor, @Param('caseId', UUID) id: string, @Body() dto: LifecycleReasonDto, @Res({ passthrough: true }) res: Response) {
+    const c = await this.cases.reopen(actor, id, dto);
     res.setHeader('ETag', etag(c.rowVersion));
     return c;
   }

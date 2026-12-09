@@ -27,7 +27,7 @@ import { AuditService } from '../../src/security/audit/audit.service';
 import type { Actor } from '../../src/security/auth/actor';
 import type { CaseRole } from '../../src/security/authorization/case-role-matrix';
 import { startFakeIssuer, type FakeIssuer } from '../support/fake-issuer';
-import { cleanupSyntheticUsers, fixtures, type FxUser } from '../support/fixtures';
+import { cleanupSyntheticUsers, deactivateDirectly, fixtures, type FxUser } from '../support/fixtures';
 import { ensureTestEnvironment, startApp, testConfig, type RunningApp } from '../support/test-app';
 
 let fake: FakeIssuer;
@@ -585,6 +585,10 @@ test('T-AUTHZ-20 (Phase 7) every case route declares its permission and audit ac
     'PATCH /cases/:caseId/members/:memberId': ['case.member:manage', 'case.member_role_change', 'caseId'],
     'POST /cases/:caseId/members/:memberId/remove': ['case.member:manage', 'case.member_remove', 'caseId'],
     'POST /cases/:caseId/lead': ['case.lead:assign', 'case.lead_assign', 'caseId'],
+    // Phase 7 M5 (lifecycle; details in phase7-lifecycle)
+    'POST /cases/:caseId/status': ['case:change-status', 'case.status_change', 'caseId'],
+    'POST /cases/:caseId/archive': ['case:archive', 'case.archive', 'caseId'],
+    'POST /cases/:caseId/reopen': ['case:reopen', 'case.reopen', 'caseId'],
   };
   assert.deepEqual(Object.keys(seen).sort(), Object.keys(expected).sort());
   for (const [r, [p, a, c]] of Object.entries(expected)) assert.deepEqual([seen[r].permission, seen[r].audit, seen[r].caseParam], [p, a, c], r);
@@ -611,4 +615,72 @@ test('T-CASE-02b a stale Actor (IO role revoked after the request began) is refu
   const denied = await db.auditEvent.findMany({ where: { action: 'case.create', outcome: 'DENIED', departmentId: d1.id, occurredAt: { gte: new Date(before.getTime() - 5000) } } });
   assert.equal(denied.length, 1);
   assert.equal(denied[0].reasonCode, 'PERMISSION_DENIED');
+});
+
+// FU-M4-1 (M4 follow-up; user decision 2026-12-09: Option A, keep P-11). P-11 says: "No
+// authorization data cached across requests; revocation takes effect on the next request."
+// So a request whose authorization was established while the account was ACTIVE completes
+// even if the account is deactivated before the case change runs; the NEXT request is refused.
+// Deterministic over real HTTP: the test wraps CasesService.update in the running app so the
+// deactivation commits after authentication, the guard and the Actor (all built while ACTIVE),
+// and before the update transaction starts. No application code is changed.
+test('FU-M4-1 / P-11 account deactivated while PATCH /cases/{id} is in flight: that request completes with correct history and audit; the next request is refused', async () => {
+  const { d1, io1 } = await world();
+  const c = await createCase(io1, d1.id);
+  assert.equal((await call(io1, `/api/v1/cases/${c.id}`)).status, 200, 'before: the LEAD reads the case');
+
+  const service = s.app.get(CasesService);
+  const original = service.update;
+  let calls = 0;
+  let actorAtCall: Actor | undefined;
+  service.update = async function (this: CasesService, ...args: Parameters<CasesService['update']>) {
+    calls += 1;
+    actorAtCall = args[0];
+    // Authorization is established: the Actor was resolved for an ACTIVE user and the guard passed.
+    assert.equal((await db.user.findUniqueOrThrow({ where: { id: io1.id } })).status, 'ACTIVE', 'authorized while ACTIVE');
+    // The account is deactivated (D-15 effects: grants revoked, memberships and sessions ended)
+    // and committed before the in-flight operation takes its locks.
+    await deactivateDirectly(db, [io1.id], 'synthetic FU-M4-1 race');
+    assert.equal((await db.user.findUniqueOrThrow({ where: { id: io1.id } })).status, 'DEACTIVATED', 'deactivation committed first');
+    return original.apply(this, args);
+  };
+  let r: Awaited<ReturnType<typeof call>>;
+  try {
+    r = await call(io1, `/api/v1/cases/${c.id}`, { method: 'PATCH', body: { title: 'Updated in flight' }, headers: { 'if-match': '"1"' } });
+  } finally {
+    service.update = original;
+  }
+  assert.equal(calls, 1);
+  assert.equal(actorAtCall?.userId, io1.id, 'the Actor built at the start of the request');
+
+  // 1. The already-authorized operation completes (P-11: no re-check inside the request).
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual([r.body.title, r.body.rowVersion, r.etag], ['Updated in flight', 2, '"2"']);
+  const row = await db.case.findUniqueOrThrow({ where: { id: c.id } });
+  assert.deepEqual([row.title, row.rowVersion, row.status], ['Updated in flight', 2, 'NEW']);
+  const lead = await db.caseMember.findMany({ where: { caseId: c.id, removedAt: null } });
+  assert.deepEqual(lead.map((m) => [m.userId, m.caseRole]), [[io1.id, 'LEAD_INVESTIGATOR']], 'deactivation keeps the lead row (D-15)');
+
+  // 2. History: one CASE_UPDATED event, attributed to the user and to this request.
+  const ev = (await eventsOf(c.id)).filter((e) => e.eventType !== 'CASE_CREATED');
+  assert.deepEqual(ev.map((e) => [e.eventType, e.actorUserId, e.requestId]), [['CASE_UPDATED', io1.id, r.requestId]]);
+  assert.deepEqual(ev[0].details, { fields: ['title'], before: { title: c.title }, after: { title: 'Updated in flight' } });
+
+  // 3. Audit: exactly one SUCCESS row for this request, attributed to the user; no DENIED row.
+  const a = await auditFor(r.requestId);
+  assert.deepEqual(a.map((x) => [x.action, x.outcome, x.actorUserId, x.caseId, x.departmentId, x.resourceType, x.resourceId]),
+    [['case.update', 'SUCCESS', io1.id, c.id, d1.id, 'CASE', c.id]]);
+  assert.deepEqual(a[0].metadata, { fields: ['title'], titleBefore: c.title, titleAfter: 'Updated in flight' });
+
+  // 4. The next request is refused at authentication (P-11), audited once, and changes nothing.
+  const next = await call(io1, `/api/v1/cases/${c.id}`, { method: 'PATCH', body: { title: 'After deactivation' }, headers: { 'if-match': '"2"' } });
+  assert.deepEqual([next.status, next.body?.code], [403, 'USER_NOT_ACTIVE']);
+  const na = await auditFor(next.requestId);
+  assert.deepEqual(na.map((x) => [x.action, x.outcome, x.reasonCode]), [['auth.access_denied', 'DENIED', 'USER_NOT_ACTIVE']]);
+  const read = await call(io1, `/api/v1/cases/${c.id}`);
+  assert.deepEqual([read.status, read.body?.code], [403, 'USER_NOT_ACTIVE'], 'reads are refused too');
+  const after = await db.case.findUniqueOrThrow({ where: { id: c.id } });
+  assert.deepEqual([after.title, after.rowVersion], ['Updated in flight', 2], 'the refused request changed nothing');
+  assert.equal((await eventsOf(c.id)).length, 2, 'no history from the refused requests');
+  assert.equal(await db.auditEvent.count({ where: { caseId: c.id, action: 'case.update' } }), 1, 'no further case.update row');
 });

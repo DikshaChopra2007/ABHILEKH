@@ -1,5 +1,6 @@
 // Cases: creation, retrieval, listing and metadata update (Phase 7 M2;
-// API_DESIGN §7; CASE-001…007, 012, 013, 017; Phase 7 M1 design §5–§7).
+// API_DESIGN §7; CASE-001…007, 012, 013, 017; Phase 7 M1 design §5–§7); lifecycle: status,
+// archive and reopen (Phase 7 M5; CASE-008, 014, 015, 016; Q-04).
 //
 // Check order on every case route (M1 design §5; never reordered):
 //   401 → 403 guard → 404 CASE_NOT_FOUND (not visible, or no such case) → 403 case role
@@ -25,11 +26,26 @@ import { refuse, withDenialAudit, type DenialEvent } from '../../security/author
 import { hasInDepartment } from '../../security/authorization/permission-matrix';
 import type { Permission } from '../../security/authorization/permissions';
 import { caseAccess, decideCase, restrictedCasesWhere, visibleCasesWhere, type CaseAccess } from './case-policy';
-import type { CaseListQueryDto, CasePriorityValue, CaseStatusValue, CreateCaseDto, UpdateCaseDto } from './cases.dto';
+import type { CaseListQueryDto, CasePriorityValue, CaseStatusValue, ChangeStatusDto, CreateCaseDto, LifecycleReasonDto, UpdateCaseDto } from './cases.dto';
 
 const TX = { timeout: 10_000 } as const;
 const SORT = { createdAt: 'createdAt', updatedAt: 'updatedAt', priority: 'priority', referenceNumber: 'referenceNumber', title: 'title', status: 'status' };
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Q-04 state machine (AUTHORIZATION_DESIGN §8; M1 design §4.1). G-5 enforces the same table in the
+ * database. CLOSED has no entry: leaving it is possible only through reopen (→ UNDER_INVESTIGATION).
+ */
+export const STATUS_TRANSITIONS: Readonly<Record<CaseStatusValue, readonly CaseStatusValue[]>> = Object.freeze({
+  NEW: ['UNDER_INVESTIGATION', 'CLOSED'],
+  UNDER_INVESTIGATION: ['UNDER_REVIEW', 'PENDING', 'CLOSED'],
+  UNDER_REVIEW: ['UNDER_INVESTIGATION', 'PENDING', 'CLOSED'],
+  PENDING: ['UNDER_INVESTIGATION', 'UNDER_REVIEW', 'CLOSED'],
+  CLOSED: [],
+});
+
+/** A trimmed reason, or null when missing or blank (→ 422 REASON_REQUIRED where one is required). */
+const reasonOf = (r: string | null | undefined): string | null => r?.trim() || null;
 
 type Ref = { id: string; code: string; name: string };
 type Person = { userId: string; fullName: string };
@@ -287,6 +303,114 @@ export class CasesService {
       });
     }, TX));
     return (await this.read(actor, id)) as CaseView; // LEAD / INVESTIGATOR: never the restricted view
+  }
+
+  // ------------------------------------------------------------------ lifecycle (M5)
+  //
+  // Q-04 (AUTHORIZATION_DESIGN §7.2, §8; M1 design §4.1, §5). The database guard G-5 enforces the
+  // same transitions; these methods produce the codes, in the §5 order:
+  //   404 → 403 case role → 409 DEPARTMENT_INACTIVE → 409 state → 422 REASON_REQUIRED.
+  // Audited (one DENIED row): 404, 403, DEPARTMENT_INACTIVE, CASE_READ_ONLY, CASE_NOT_CLOSED,
+  // INVALID_STATUS_TRANSITION, STATUS_CHANGED_CONCURRENTLY (user decision 2026-12-09: a 409 on a
+  // lifecycle route is audited, AUDIT §2.4; 412 elsewhere is unchanged). Not audited, as in Phase 6
+  // and M2: CASE_ALREADY_ARCHIVED (a repeat that changes nothing) and REASON_REQUIRED (an input
+  // problem, like 400 and the 422 category answers).
+
+  /** POST /cases/{id}/status (CASE-008): LEAD only; leaving CLOSED is possible only through reopen. */
+  async changeStatus(actor: Actor, id: string, dto: ChangeStatusDto): Promise<CaseView> {
+    const permission: Permission = 'case:change-status';
+    await withDenialAudit(this.audit, () => this.prisma.client.$transaction(async (tx) => {
+      const { c, denial } = await this.lifecycleGate(tx, actor, id, permission, 'case.status_change');
+      if (c.status === 'CLOSED' || c.is_archived) refuse(new ConflictError('CASE_READ_ONLY', 'The case is closed or archived; only reopen can change its status.'), denial);
+      // Judged against the status the caller saw: a stale view is reported as such, not as a bad transition.
+      // Audited DENIED (user decision 2026-12-09, M5 review): a 409 on a lifecycle route, per AUDIT §2.4.
+      if (c.status !== dto.expectedStatus) {
+        refuse(new ConflictError('STATUS_CHANGED_CONCURRENTLY', 'The case status has changed since you last read it.'),
+          { ...denial, metadata: { permission, statusBefore: c.status, statusAfter: dto.newStatus } });
+      }
+      if (!STATUS_TRANSITIONS[c.status].includes(dto.newStatus)) {
+        refuse(new ConflictError('INVALID_STATUS_TRANSITION', `The status cannot change from ${c.status} to ${dto.newStatus}.`),
+          { ...denial, metadata: { permission, statusBefore: c.status, statusAfter: dto.newStatus } });
+      }
+      const reason = reasonOf(dto.reason);
+      if (dto.newStatus === 'CLOSED' && !reason) throw new UnprocessableError('REASON_REQUIRED', 'A reason is required to close a case.');
+
+      await tx.case.update({ where: { id }, data: { status: dto.newStatus } });
+      await this.lifecycleEvent(tx, actor, id, 'STATUS_CHANGED', `Status changed: ${c.status} → ${dto.newStatus}`,
+        { statusBefore: c.status, statusAfter: dto.newStatus, ...(reason ? { reason } : {}) });
+      await this.audit.record(tx, {
+        action: 'case.status_change', outcome: 'SUCCESS', resourceType: 'CASE', resourceId: id, caseId: id, departmentId: c.owning_department_id,
+        metadata: { statusBefore: c.status, statusAfter: dto.newStatus, ...(reason ? { reason } : {}) },
+      });
+    }, TX));
+    return (await this.read(actor, id)) as CaseView; // LEAD: never the restricted view
+  }
+
+  /** POST /cases/{id}/archive (CASE-015, CASE-016): LEAD or the owning department's DA, only from CLOSED. */
+  async archive(actor: Actor, id: string, dto: LifecycleReasonDto): Promise<CaseView> {
+    const permission: Permission = 'case:archive';
+    await withDenialAudit(this.audit, () => this.prisma.client.$transaction(async (tx) => {
+      const { c, denial } = await this.lifecycleGate(tx, actor, id, permission, 'case.archive');
+      if (c.is_archived) throw new ConflictError('CASE_ALREADY_ARCHIVED', 'The case is already archived.');
+      if (c.status !== 'CLOSED') refuse(new ConflictError('CASE_NOT_CLOSED', 'Only a closed case can be archived.'), denial);
+      const reason = reasonOf(dto.reason);
+      if (!reason) throw new UnprocessableError('REASON_REQUIRED', 'A reason is required to archive a case.');
+
+      // archived_at comes from G-5; archive is a flag, never a deletion (CASE-016).
+      await tx.case.update({ where: { id }, data: { isArchived: true, archivedById: actor.userId, archiveReason: reason } });
+      await this.lifecycleEvent(tx, actor, id, 'CASE_ARCHIVED', 'Case archived', { reason });
+      await this.audit.record(tx, {
+        action: 'case.archive', outcome: 'SUCCESS', resourceType: 'CASE', resourceId: id, caseId: id, departmentId: c.owning_department_id,
+        metadata: { reason },
+      });
+    }, TX));
+    return (await this.read(actor, id)) as CaseView; // LEAD or DA: never the restricted view
+  }
+
+  /** POST /cases/{id}/reopen (CASE-015, Q-04): the owning department's DA only, reason required → UNDER_INVESTIGATION. */
+  async reopen(actor: Actor, id: string, dto: LifecycleReasonDto): Promise<CaseView> {
+    const permission: Permission = 'case:reopen';
+    await withDenialAudit(this.audit, () => this.prisma.client.$transaction(async (tx) => {
+      const { c, denial } = await this.lifecycleGate(tx, actor, id, permission, 'case.reopen');
+      if (c.status !== 'CLOSED') refuse(new ConflictError('CASE_NOT_CLOSED', 'Only a closed or archived case can be reopened.'), denial);
+      const reason = reasonOf(dto.reason);
+      if (!reason) throw new UnprocessableError('REASON_REQUIRED', 'A reason is required to reopen a case.');
+
+      // G-5 clears archived_at and closed_at and stamps status_changed_at.
+      await tx.case.update({ where: { id }, data: { status: 'UNDER_INVESTIGATION', isArchived: false, archivedById: null, archiveReason: null } });
+      await this.lifecycleEvent(tx, actor, id, 'CASE_REOPENED', c.is_archived ? 'Archived case reopened' : 'Case reopened',
+        { reason, wasArchived: c.is_archived, statusAfter: 'UNDER_INVESTIGATION' });
+      await this.audit.record(tx, {
+        action: 'case.reopen', outcome: 'SUCCESS', resourceType: 'CASE', resourceId: id, caseId: id, departmentId: c.owning_department_id,
+        metadata: { reason, wasArchived: c.is_archived },
+      });
+    }, TX));
+    return (await this.read(actor, id)) as CaseView; // DA: the metadata view (myCaseRole null)
+  }
+
+  /**
+   * Steps 1–5 of the M1 design §5 order for a lifecycle route, inside the caller's transaction:
+   * case row FOR UPDATE (F-1) → 404 → department FOR SHARE → CasePolicy (403, or 409 for D-3) →
+   * 409 DEPARTMENT_INACTIVE (C-9). Returns the locked row and the DENIED event for later refusals.
+   */
+  private async lifecycleGate(tx: Prisma.TransactionClient, actor: Actor, id: string, permission: Permission, action: 'case.status_change' | 'case.archive' | 'case.reopen'): Promise<{ c: LockedCase; denial: DenialEvent }> {
+    const c = await this.lockCase(tx, id);
+    const base: DenialEvent = { action, resourceType: 'CASE', resourceId: id, caseId: id, metadata: { permission } };
+    if (!c) refuse(new NotVisibleError('CASE_NOT_FOUND'), base, 'CASE_NOT_FOUND');
+    const dept = await tx.$queryRaw<Array<{ status: string }>>`SELECT status::text AS status FROM departments WHERE id = ${c.owning_department_id}::uuid FOR SHARE`;
+    const access = await this.accessTo(actor, id, c.owning_department_id, tx);
+    const d = decideCase(access, permission);
+    if (d.kind !== 'ALLOW') refuse(errorFor(d), access.visible ? { ...base, departmentId: c.owning_department_id } : base, d.kind === 'NOT_VISIBLE' ? 'NOT_CASE_MEMBER' : d.reason);
+    const denial: DenialEvent = { ...base, departmentId: c.owning_department_id };
+    if (dept[0]?.status !== 'ACTIVE') refuse(new ConflictError('DEPARTMENT_INACTIVE', 'The department is inactive.'), denial); // C-9
+    return { c, denial };
+  }
+
+  private async lifecycleEvent(tx: Prisma.TransactionClient, actor: Actor, caseId: string, eventType: 'STATUS_CHANGED' | 'CASE_ARCHIVED' | 'CASE_REOPENED', summary: string, details: Record<string, unknown>): Promise<void> {
+    // The complete reason (up to 1,000 code points) is kept here; the audit row keeps a copy cut at 500 (M1 design §7.2).
+    await tx.caseEvent.create({
+      data: { caseId, eventType, actorUserId: actor.userId, summary, details: details as Prisma.InputJsonObject, requestId: RequestContext.requestId() ?? null },
+    });
   }
 
   // ------------------------------------------------------------------ helpers

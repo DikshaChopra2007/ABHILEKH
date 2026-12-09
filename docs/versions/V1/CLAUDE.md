@@ -1038,7 +1038,7 @@ Do not automatically grant access to every department member.
 
 Respect the approved case lifecycle decisions.
 
-M1–M3 were accepted (M3 with follow-ups) and committed on 2026-12-09. The development database was migrated to the Phase 7 schema on 2026-12-09 with approval. M4 (authorization matrix) and M5 (lifecycle) are next; do not start them without the user's approval.
+M1–M3 were accepted (M3 with follow-ups) and committed on 2026-12-09. The development database was migrated to the Phase 7 schema on 2026-12-09 with approval. M4 (authorization matrix) was accepted on 2026-12-09 (`PHASE_7_M4_REPORT.md`), with one M6 follow-up, FU-M4-1 (stale-Actor test for `PATCH /cases/{id}`), done on 2026-12-09 as a test only under P-11 (Option A). M5 (lifecycle: status, archive, reopen) was accepted on 2026-12-09 with decisions D-M5-1…4 (`PHASE_7_M5_REPORT.md`). A Phase 7 audit on 2026-12-09 found no confirmed defect (`PHASE_7_AUDIT_REPORT.md`). Formal closure of M6/M7 awaits the user's review; do not start Phase 8 without the user's approval.
 
 ## Phase 8 — Document Management
 

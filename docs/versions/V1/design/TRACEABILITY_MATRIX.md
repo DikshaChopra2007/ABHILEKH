@@ -62,10 +62,10 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | RBAC-001 | MUST | 8 seeded roles + startup consistency check (DB §4.6, AZ §5) | roles | ref, authz | `GET /roles` | — | T-DB-01, T-UNIT-01 | P6 |
 | RBAC-002 | MUST | Scoped role assignments (DB §4.7) | user_role_assignments | users | `/users/{id}/role-assignments*` | Composite FKs, CHECKs | T-USER-02, T-DB-04 | P6 |
 | RBAC-003 | MUST | Global guards + PERMISSION_MATRIX (AZ §9) | — | authz | all | Deny by default; token roles ignored | T-UNIT-01, T-AUTHZ-01, 15, 20 | P6 |
-| RBAC-004 | MUST | CasePolicy before returning case data (AZ §7) | case_members, cases | authz, cases | `/cases/{id}*` | 404 for not visible | T-AUTHZ-02, 03, 11 | P7 |
+| RBAC-004 | MUST | CasePolicy before returning case data (AZ §7) | case_members, cases | authz, cases | `/cases/{id}*` | 404 for not visible | T-AUTHZ-02, 03, 11; T-MATRIX-C (P7 M4: 12 personas × every case route × open/closed/archived/inactive-department, exact status and code); T-GUARD-U1…U5 | P7 |
 | RBAC-005 | MUST | DocumentPolicy re-evaluated per operation (AZ §7.3) | case_members, documents, document_versions, document_access_grants | authz, documents | `/documents/{id}/content`, `/versions/{vid}/content` | Version↔document check | T-AUTHZ-04…07, 09, 10, 25, 26, T-GRANT-01…11 | P8 |
 | RBAC-006 | MUST | Anti-escalation rules (AZ §6.2) | user_role_assignments | users, authz | role-assignment endpoints; bootstrap CLI (D-7) | AZ §6.2 rules 1–15: self-modification ban, DA grants operational roles only, protected administrators, last SA under one advisory lock, P-14, PENDING targets refused (R-11a); bootstrap CLI-only | T-AUTHZ-13, 14; M5–M7 tests (proposal §13.2) | P6 |
-| RBAC-007 | MUST | Deny by default (AZ §4, §9) | — | authz | all | Route-coverage test | T-AUTHZ-01, 07, 20 | P6 |
+| RBAC-007 | MUST | Deny by default (AZ §4, §9) | — | authz | all | Route-coverage test | T-AUTHZ-01, 07, 20; case routes: T-MATRIX-C, T-AUTHZ-07 (case part), T-GUARD-U1…U5 (P7 M4); FU-M4-1 (P-11: in-flight update completes, next request refused) | P6 |
 | RBAC-008 | MUST | `role.assign` / `role.revoke` audit (AS §2.2) | audit_events | users, audit | role-assignment endpoints | Same-transaction audit; department-role changes also written to `department_membership_history` (D-6) | T-USER-02, T-AUD-01; M1 history tests | P6 |
 
 ## 4. Case management
@@ -77,17 +77,17 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | CASE-003 | MUST | Case columns + DTO validation (DB §4.9) | cases, case_categories | cases | `POST/PATCH /cases` | Validation | T-CASE-03 | P7 |
 | CASE-004 | MUST | `owning_department_id` NOT NULL, immutable | cases | cases | `POST /cases` | — | T-CASE-01, 02 | P7 |
 | CASE-005 | MUST | `created_by` NOT NULL | cases | cases | `POST /cases` | Server-set field | T-CASE-01, T-AUTHZ-16 | P7 |
-| CASE-006 | MUST | `GET /cases/{id}` + policy | cases | cases | `GET /cases/{id}` | CasePolicy | T-AUTHZ-02, T-E2E-B | P7 |
-| CASE-007 | MUST | PATCH with optimistic lock (BE §9) | cases, case_events | cases | `PATCH /cases/{id}` | `case:update`, If-Match | T-CASE-05 | P7 |
-| CASE-008 | MUST | Enums + state machine (AZ §8) | cases | cases | `PATCH /cases/{id}`, `POST /cases/{id}/status` | State gating | T-UNIT-03, T-CASE-06 | P7 |
+| CASE-006 | MUST | `GET /cases/{id}` + policy | cases | cases | `GET /cases/{id}` | CasePolicy | T-AUTHZ-02, T-E2E-B, T-MATRIX-C (response keys per persona) | P7 |
+| CASE-007 | MUST | PATCH with optimistic lock (BE §9) | cases, case_events | cases | `PATCH /cases/{id}` | `case:update`, If-Match | T-CASE-05; refused on CLOSED/archived: T-CASE-11b, T-MATRIX-C (P7 M5) | P7 |
+| CASE-008 | MUST | Enums + state machine (AZ §8) | cases | cases | `PATCH /cases/{id}`, `POST /cases/{id}/status` | State gating | T-UNIT-03, T-CASE-06a…e (P7 M5: all 11 Q-04 transitions, the other 14 pairs, `expectedStatus`, concurrency), T-MATRIX-C | P7 |
 | CASE-009 | MUST | `case_members` (DB §4.11) | case_members | cases | `/cases/{id}/members` | Partial unique indexes | T-CASE-07, T-DB-04 | P7 |
 | CASE-010 | MUST | Member management + eligibility (AZ §6.3) | case_members | cases, authz | `POST/PATCH /cases/{id}/members*`, `/lead`, `/eligible-members` | `case.member:manage`, eligibility | T-CASE-07, 08, 13, T-AUTHZ-17, 22, 24; T-CASE-F4a–F4d, T-CASE-F5a–F5c, T-CASE-F6, T-CASE-SEC01, T-CASE-SEC02 | P7 |
 | CASE-011 | MUST | Closed-row history + events + audit | case_members, case_events, audit_events | cases, audit | member endpoints | Same-transaction audit | T-CASE-09 | P7 |
-| CASE-012 | MUST | SQL authorization predicate (AZ §9) | case_members, cases, document_access_grants | cases, authz | `GET /cases` | Predicate before count; court users' `documentCount` counts granted documents only | T-AUTHZ-03, 25, T-E2E-G | P7 |
+| CASE-012 | MUST | SQL authorization predicate (AZ §9) | case_members, cases, document_access_grants | cases, authz | `GET /cases` | Predicate before count; court users' `documentCount` counts granted documents only | T-AUTHZ-03, 25, T-E2E-G, T-MATRIX-C (listed exactly for the personas `GET /cases/{id}` admits) | P7 |
 | CASE-013 | MUST | Filters, sort allow-list, trigram index (API §7) | cases | cases | `GET /cases` | Allow-listed sort | T-CASE-10 | P7 |
-| CASE-014 | MUST | `case_events` (DB §4.12) | case_events | cases | `GET /cases/{id}/history` | `case.history:read` | T-CASE-09 | P7 |
-| CASE-015 | MUST | Archive and reopen (AZ §7.2, §8) | cases | cases | `POST /cases/{id}/archive`, `/reopen` | DA-only reopen with reason (Q-04); access-reducing actions only on closed cases (Q-32) | T-CASE-11, 13, 14, T-UNIT-03 | P7 |
-| CASE-016 | MUST | Archive flag only; Object Lock (AD-06, AD-13) | cases, documents, document_versions | cases | `POST /cases/{id}/archive` | No DELETE grant; no app delete on evidence | T-CASE-12 | P7 |
+| CASE-014 | MUST | `case_events` (DB §4.12) | case_events | cases | `GET /cases/{id}/history` | `case.history:read` | T-CASE-09; lifecycle events: CASE-014 test in phase7-lifecycle (P7 M5) | P7 |
+| CASE-015 | MUST | Archive and reopen (AZ §7.2, §8) | cases | cases | `POST /cases/{id}/archive`, `/reopen` | DA-only reopen with reason (Q-04); access-reducing actions only on closed cases (Q-32) | T-CASE-11a…c, 13, 14, 14b, C-9 lifecycle test, T-MATRIX-C (P7 M5), T-UNIT-03 | P7 |
+| CASE-016 | MUST | Archive flag only; Object Lock (AD-06, AD-13) | cases, documents, document_versions | cases | `POST /cases/{id}/archive` | No DELETE grant; no app delete on evidence | T-CASE-11b (archived case kept and readable; no delete route: T-AUTHZ-20); T-CASE-12 (documents) in P8 | P7 |
 | CASE-017 | MUST | One transaction (BE §9) | cases, case_reference_sequences, case_members, case_events, audit_events | cases, database | `POST /cases`, member endpoints | — | T-CASE-04, T-DB-07 | P7 |
 
 ## 5. Document management

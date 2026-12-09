@@ -155,3 +155,35 @@ export class UpdateCategoryDto {
   @IsIn([true, false])
   isActive?: boolean;
 }
+
+// ---------------------------------------------------------------- lifecycle (Phase 7 M5)
+
+/**
+ * A lifecycle reason (API_DESIGN §7: status, archive, reopen). Up to 1,000 code points, no U+0000.
+ * It is optional HERE on purpose: whether it is required depends on the operation (always for
+ * archive and reopen, only for newStatus CLOSED on a status change), and a missing or blank reason
+ * is answered by the service as 422 REASON_REQUIRED after the authorization and state checks
+ * (M1 design §5 step 8; T-CASE-14), not as a 400 that would answer before them.
+ */
+const REASON_MAX = 1000;
+
+export class ChangeStatusDto {
+  @ApiProperty({ enum: CASE_STATUSES, description: 'The status you last saw; a different current status → 409 STATUS_CHANGED_CONCURRENTLY' })
+  @IsIn([...CASE_STATUSES])
+  expectedStatus!: CaseStatusValue;
+
+  @ApiProperty({ enum: CASE_STATUSES, description: 'Q-04 state machine; leaving CLOSED is possible only through POST /reopen' })
+  @IsIn([...CASE_STATUSES])
+  newStatus!: CaseStatusValue;
+
+  @ApiPropertyOptional({ maxLength: REASON_MAX, description: 'Required when newStatus is CLOSED (422 REASON_REQUIRED)' })
+  @IsOptional() @IsString() @MaxCodePoints(REASON_MAX) @Matches(NO_NUL, { message: 'must not contain U+0000' })
+  reason?: string;
+}
+
+/** POST /cases/{id}/archive and /reopen: `reason` is required (422 REASON_REQUIRED when missing or blank). */
+export class LifecycleReasonDto {
+  @ApiProperty({ minLength: 1, maxLength: REASON_MAX, description: 'Required (422 REASON_REQUIRED when missing or blank)' })
+  @IsOptional() @IsString() @MaxCodePoints(REASON_MAX) @Matches(NO_NUL, { message: 'must not contain U+0000' })
+  reason?: string;
+}

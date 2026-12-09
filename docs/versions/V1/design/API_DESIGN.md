@@ -357,6 +357,11 @@ A Department Admin creates memberships only by provisioning a new user into thei
 - **Request:** `{ "expectedStatus": "UNDER_INVESTIGATION", "newStatus": "UNDER_REVIEW", "reason": "optional ≤ 1000" }`. `reason` is required when `newStatus = CLOSED`.
 - **200** `CaseDto`.
 - **Errors:** 409 `INVALID_STATUS_TRANSITION` / `STATUS_CHANGED_CONCURRENTLY` / `CASE_READ_ONLY`; 422 `REASON_REQUIRED`.
+- **Phase 7 M5 (implemented 2026-12-09):**
+  - LEAD only. The owning department's DA and other members → 403 `CASE_ROLE_FORBIDDEN`; non-members → 404.
+  - `expectedStatus` and `newStatus` are required; `reason` is trimmed, ≤ 1,000 code points. Response 200 `CaseDto` + `ETag`.
+  - Order after the M1 design §5 steps 1–5: 409 `CASE_READ_ONLY` (CLOSED or archived: leaving CLOSED only through reopen) → 409 `STATUS_CHANGED_CONCURRENTLY` (the current status differs from `expectedStatus`) → 409 `INVALID_STATUS_TRANSITION` (not a Q-04 transition, including the current status) → 422 `REASON_REQUIRED` (closing without a reason, or a blank one).
+  - Audited DENIED: `CASE_READ_ONLY`, `INVALID_STATUS_TRANSITION` and `STATUS_CHANGED_CONCURRENTLY` (both with `statusBefore` = the actual status and `statusAfter` = the requested one; the latter decided by the user on 2026-12-09). Not audited: `REASON_REQUIRED` (an input problem).
 
 ### POST `/cases/{caseId}/archive` (CASE-015, CASE-016)
 
@@ -364,6 +369,7 @@ A Department Admin creates memberships only by provisioning a new user into thei
 - **Request:** `{ "reason": "1–1000" }`. Only from CLOSED.
 - **200** `CaseDto`.
 - **Errors:** 409 `CASE_NOT_CLOSED` / `CASE_ALREADY_ARCHIVED`.
+- **Phase 7 M5 (implemented 2026-12-09):** LEAD or the owning department's DA. A missing or blank reason → **422 `REASON_REQUIRED`** (after the state checks), as for reopen. `CASE_NOT_CLOSED` is audited; `CASE_ALREADY_ARCHIVED` is not (a repeat that changes nothing). The case stays readable; listings hide it unless `archived=true|any`.
 
 ### POST `/cases/{caseId}/reopen` (CASE-015)
 
@@ -371,6 +377,7 @@ A Department Admin creates memberships only by provisioning a new user into thei
 - **Request:** `{ "reason": "1–1000" }`. From CLOSED or archived → `UNDER_INVESTIGATION`, `is_archived = false`.
 - **200** `CaseDto`.
 - **Errors:** 409 `CASE_NOT_CLOSED`; 422 `REASON_REQUIRED`. Permitted only to a DEPARTMENT_ADMIN of the owning department (approved Q-04).
+- **Phase 7 M5 (implemented 2026-12-09):** the lead and other members → 403 `CASE_ROLE_FORBIDDEN`; another department's DA → 404. A missing or blank reason → 422 `REASON_REQUIRED` (not 400), checked after `CASE_NOT_CLOSED`. Archive fields and `closedAt` are cleared; the audit row records `wasArchived`. While the owning department is INACTIVE the DA can't see the case (404, C-9).
 
 ### GET `/cases/{caseId}/history` (CASE-014)
 
