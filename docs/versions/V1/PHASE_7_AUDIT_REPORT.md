@@ -268,7 +268,13 @@ The unit, database and SA isolation suites were not re-run: the addendum changed
    - after the addendum, `phase7-cases.e2e.test.ts` (already listed) also holds the FU-M4-1 test.
 3. **Close the official M6 (full regression) and M7 (report) steps.** This audit's §8 run can stand as M6 evidence if you accept it. M7 would record the Phase 7 decisions, including the M5 decisions and API_DESIGN's status.
 
-Phase 8 has not been started.
+**Closure record (2026-12-10):**
+- Step 2 is done: the M4/M5 work and this report are committed as `069a037` (2026-12-09).
+- Step 3 is done: **you formally accepted this audit** as the closure of the official M6 (the §8 runs and the §6.3 re-runs) and M7 (this report, with the M4 and M5 reports) steps.
+- **Phase 7 is complete.**
+- The acceptance does not approve `API_DESIGN.md` as a whole document, which stays PROPOSED. The deferred items in §9–§10 remain open as listed.
+
+Phase 8 had not been started at closure.
 
 ## 12. Git state
 

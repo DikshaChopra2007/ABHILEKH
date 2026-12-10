@@ -75,6 +75,8 @@ const SUITES = {
   // Part 1 of a new migration: SQL diff from the existing migrations (replayed in the TEST shadow) to the schema.
   'database-migration-diff': { cwd: 'database', args: ['node_modules/prisma/build/index.js', 'migrate', 'diff', '--from-migrations', 'prisma/migrations', '--to-schema', 'prisma/schema.prisma', '--script'], needs: 'db' },
   'database-atomicity': { cwd: 'database', args: ['--import', 'tsx', '--test', '--test-concurrency=1', 'test/00-migration-atomicity.test.ts'], needs: 'db' },
+  // Phase 8 gate M-6 only (approved 2026-12-10): run BEFORE the Phase 8 migration is applied.
+  'database-atomicity-phase8': { cwd: 'database', args: ['--import', 'tsx', '--test', '--test-concurrency=1', '--test-timeout=300000', 'test/00c-phase8-migration-atomicity.test.ts'], needs: 'db' },
   'database-phase6': { cwd: 'database', args: ['--import', 'tsx', '--test', '--test-concurrency=1', '--test-timeout=60000', '--test-reporter=tap', 'test/06-phase6-schema.test.ts'], needs: 'db' },
   'database-migrate-status': { cwd: 'database', args: ['node_modules/prisma/build/index.js', 'migrate', 'status'], needs: 'db' },
   // The guard re-checks that the target is the isolated test database before Prisma changes anything.

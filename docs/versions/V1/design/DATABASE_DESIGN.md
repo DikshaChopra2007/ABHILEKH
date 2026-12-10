@@ -501,6 +501,8 @@ Constraints and indexes:
 IX `(case_id, id DESC)`.
 **Append-only:** the app role has INSERT and SELECT only, and a trigger rejects UPDATE and DELETE.
 
+> **Phase 8 M1 (implemented 2026-12-10, migration `20261210000000_documents`):** §4.12–§4.16 are implemented as designed, with the approved changes in [PHASE_8_M1_SCHEMA_DESIGN.md](PHASE_8_M1_SCHEMA_DESIGN.md) rev. 2 and its §12: `document_versions.macro_present` (M1-D1); `storage_object_version_id` NOT NULL (M1-D2); the format allow-list CHECK on extension and detected MIME (M1-D4, metadata only); `case_events.related_document_id` with a composite FK to `documents (id, case_id)`; the database-assigned gap-free `document_number`; guards GD-1…GD-9 and the column grants. Where this section and that design differ, that design is the implemented one.
+
 ### 4.13 `document_categories`
 
 See §4.8.

@@ -148,7 +148,8 @@ test('T-DB-31 schema: enums equal the TS constants, tables and hand-written obje
     'case_reference_sequences'::regclass, 'case_members'::regclass, 'case_events'::regclass) order by 1`)).map((r) => r.conname);
   assert.deepEqual(checks, [
     'case_categories_code_ck', 'case_categories_name_ck', 'case_categories_sort_order_ck', 'case_categories_system_active_ck', 'case_categories_system_ck',
-    'case_events_details_object_ck', 'case_events_details_size_ck', 'case_events_event_type_ck', 'case_events_summary_ck',
+    // Phase 8 M1 (approved 2026-12-10) adds case_events_related_document_ck and widens the event-type CHECK (T-DB-64).
+    'case_events_details_object_ck', 'case_events_details_size_ck', 'case_events_event_type_ck', 'case_events_related_document_ck', 'case_events_summary_ck',
     'case_members_end_cause_ck', 'case_members_end_ck', 'case_members_removal_reason_ck', 'case_members_removed_after_ck',
     'case_reference_sequences_last_value_ck', 'case_reference_sequences_year_ck',
     'cases_archive_reason_ck', 'cases_archived_fields_ck', 'cases_archived_status_ck', 'cases_closed_ck', 'cases_description_ck',
@@ -171,6 +172,8 @@ test('T-DB-31 schema: enums equal the TS constants, tables and hand-written obje
   const triggers = (await q(`select tgrelid::regclass::text || '.' || tgname as t from pg_trigger where not tgisinternal and tgrelid::regclass::text like 'case%' order by 1`)).map((r) => r.t);
   assert.deepEqual(triggers, ['case_categories.case_categories_before_write', 'case_events.case_events_append_only', 'case_events.case_events_before_insert',
     'case_events.case_events_no_truncate', 'case_members.case_members_exactly_one_lead', 'case_members.case_members_guard',
+    // Phase 8 M1 (approved 2026-12-10): GD-9, a removed RESTRICTED_VIEWER keeps no open grant (T-DB-59).
+    'case_members.case_members_removed_viewer_grants',
     'cases.cases_exactly_one_lead', 'cases.cases_guard_insert', 'cases.cases_guard_update', 'cases.cases_set_reference']);
   const deferred = (await q(`select tgname from pg_trigger where tgconstraint <> 0 and tgdeferrable and tginitdeferred and tgname like '%exactly_one_lead' order by 1`)).map((r) => r.tgname);
   assert.deepEqual(deferred, ['case_members_exactly_one_lead', 'cases_exactly_one_lead']);
@@ -416,7 +419,8 @@ test('T-DB-38 grants: exact table and column privileges; no access to the counte
   assert.deepEqual(await cols('cases', 'UPDATE'), ['archive_reason', 'archived_at', 'archived_by', 'category_id', 'closed_at', 'description',
     'is_archived', 'priority', 'row_version', 'status', 'status_changed_at', 'title', 'updated_at']);
   assert.deepEqual(await cols('case_members', 'UPDATE'), ['end_cause', 'removal_reason', 'removed_at', 'removed_by']);
-  assert.deepEqual(await cols('case_events', 'INSERT'), ['actor_user_id', 'case_id', 'details', 'event_type', 'occurred_at', 'related_user_id', 'request_id', 'summary']);
+  // Phase 8 M1 (approved 2026-12-10) adds INSERT on related_document_id (T-DB-62).
+  assert.deepEqual(await cols('case_events', 'INSERT'), ['actor_user_id', 'case_id', 'details', 'event_type', 'occurred_at', 'related_document_id', 'related_user_id', 'request_id', 'summary']);
   assert.deepEqual(await cols('case_reference_sequences', 'SELECT'), []);
   const { d, io } = await world();
   const c = await createCase(io, d.id);

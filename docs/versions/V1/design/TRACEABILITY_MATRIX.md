@@ -1,6 +1,8 @@
 # ABHILEKH V1 — Requirements Traceability Matrix
 
 **Status:** REVISED 2026-12-03 after approval of Q-01–Q-06 — design-stage traceability. The "Acceptance result" column required by REQUIREMENTS §11 is added during implementation, when tests exist and pass.
+**Phase 8 M1 (2026-12-10):** the database-level tests of the document schema (T-DB-50…66, [PHASE_8_M1_REPORT.md](../PHASE_8_M1_REPORT.md)) are added to the DOC rows they cover. The API, storage and end-to-end tests of those rows arrive with M2–M7; no DOC row is complete yet.
+
 **Phase 6 (M0, 2026-12-07):** rows updated for the approved Phase 6 decisions ([PHASE_6_FINAL_DESIGN_PROPOSAL.md](PHASE_6_FINAL_DESIGN_PROPOSAL.md) §0–§0e): AUTH-004 (D-8, D-8a, D-15), AUTH-008 (D-14, D-20), AUTH-009 (D-9 → SEC-MFA), DEPT-003 and RBAC-008 (membership history, D-6), DEPT-005 (tests split P6/P7), DEPT-006 (D-3, D-17), DOC-009 (D-16), RBAC-006 (rules 1–15), AUD-008 (Q-15). Phase 6 per-milestone tests: proposal §13.2.
 **Source:** every requirement ID in `docs/versions/V1/REQUIREMENTS.md` (99 IDs). None are omitted.
 
@@ -95,25 +97,25 @@ The audit **writer** is built in P4/P5 under the recommended sequence (IMPLEMENT
 | Req | Pri | Architecture / design | DB entities | Module | API endpoint(s) | Security control | Tests | Phase |
 |---|---|---|---|---|---|---|---|---|
 | DOC-001 | MUST | Upload pipeline (ST §4) | documents, document_versions | documents, storage | `POST /cases/{id}/documents` | `document:upload`, case writable | T-DOC-01, T-AUTHZ-17, 19 | P8 |
-| DOC-002 | MUST | UUID Document ID + per-case number (DB §4.14) | documents | documents | upload | Server-generated | T-DOC-03 | P8 |
-| DOC-003 | MUST | `case_id` NOT NULL, immutable; case from route | documents | documents | upload | Route-bound case | T-DOC-01, T-AUTHZ-16 | P8 |
-| DOC-004 | MUST | Allow-list (ST §2) | document_versions | documents | upload | — | T-DOC-01 | P8 |
+| DOC-002 | MUST | UUID Document ID + per-case number (DB §4.14) | documents | documents | upload | Server-generated | T-DOC-03; M1 database: T-DB-52, T-DB-60 | P8 |
+| DOC-003 | MUST | `case_id` NOT NULL, immutable; case from route | documents | documents | upload | Route-bound case | T-DOC-01, T-AUTHZ-16; M1 database: T-DB-53b, T-DB-55, T-DB-65 | P8 |
+| DOC-004 | MUST | Allow-list (ST §2) | document_versions | documents | upload | — | T-DOC-01; M1 database: T-DB-51 (metadata, M1-D4) | P8 |
 | DOC-005 | MUST | Validation pipeline V3–V7 (ST §3) | — | documents | upload, version upload | Signature + structure checks | T-UNIT-05, T-DOC-02 | P8 |
 | DOC-006 | MUST | Evidence bucket in an S3-compatible object store (ST §5, §13). Requirement text names MinIO; amendment pending **Q-33** | document_versions (references only) | storage | upload | Least-privilege object-store policy | T-DOC-01, T-DOC-12, T-STORE-01…12 | P3, P8 |
-| DOC-007 | MUST | Metadata tables (DB §4.14–4.15) | documents, document_versions | documents | upload | — | T-DOC-01 | P8 |
-| DOC-008 | MUST | `uploaded_by`, `uploaded_at`, `created_by` | documents, document_versions | documents | upload | Server-set | T-DOC-01 | P8 |
-| DOC-009 | MUST | `document_categories` (DB §4.8) | document_categories, documents | ref, documents | `/document-categories*`, upload, PATCH | `category:manage` | T-DOC-04 | P8 (**not P6:** category management deferred, D-16) |
+| DOC-007 | MUST | Metadata tables (DB §4.14–4.15) | documents, document_versions | documents | upload | — | T-DOC-01; M1 database: T-DB-50, T-DB-51 | P8 |
+| DOC-008 | MUST | `uploaded_by`, `uploaded_at`, `created_by` | documents, document_versions | documents | upload | Server-set | T-DOC-01; M1 database: T-DB-53, T-DB-54, T-DB-56 | P8 |
+| DOC-009 | MUST | `document_categories` (DB §4.8) | document_categories, documents | ref, documents | `/document-categories*`, upload, PATCH | `category:manage` | T-DOC-04; M1 database: T-DB-50, T-DB-54, T-DB-55 | P8 (**not P6:** category management deferred, D-16) |
 | DOC-010 | MUST | Metadata endpoints + policy | documents, document_versions | documents | `GET /documents/{id}`, `/versions*` | DocumentPolicy | T-DOC-05, T-AUTHZ-01 | P8 |
 | DOC-011 | MUST | Inline preview for PDF/JPEG/PNG (ST §9; Q-09) | document_versions | documents | `GET .../content?disposition=inline` | CSP sandbox, nosniff | T-DOC-06, T-SEC-06 | P8 |
 | DOC-012 | MUST | Streamed download (ST §9) | document_versions | documents, storage | `GET .../content?disposition=attachment` | Authorize + audit first | T-DOC-07 | P8 |
 | DOC-013 | MUST | Listing filters + pagination (API §9) | documents | documents | `GET /cases/{id}/documents`, `GET /documents` | SQL predicate | T-DOC-05 | P8 |
 | DOC-014 | MUST | DocumentPolicy, 404 semantics, no presigned URLs (AD-08) | — | documents, authz | content routes | IDOR controls (AZ §11) | T-AUTHZ-04, 05, 09, 23, 25, T-SEC-02 | P8 |
-| DOC-015 | MUST | `document_versions` (DB §4.15) | document_versions | documents | `GET/POST /documents/{id}/versions` | Immutable rows | T-DOC-08, T-DB-04 | P8 |
-| DOC-016 | MUST | New key per version; immutability; Object Lock (ST §7, §12) | document_versions | documents, storage | version upload | Trigger + grants; no app delete | T-DOC-08, T-DOC-12, T-DB-02, T-STORE-04…07 | P8 |
-| DOC-017 | MUST | `current_version_id` deferred FK; expected-version check (DB §4.14) | documents | documents | version upload | Row lock + 409 | T-DOC-08, 09, T-DB-05 | P8 |
+| DOC-015 | MUST | `document_versions` (DB §4.15) | document_versions | documents | `GET/POST /documents/{id}/versions` | Immutable rows | T-DOC-08, T-DB-04; M1 database: T-DB-56, T-DB-57 | P8 |
+| DOC-016 | MUST | New key per version; immutability; Object Lock (ST §7, §12) | document_versions | documents, storage | version upload | Trigger + grants; no app delete | T-DOC-08, T-DOC-12, T-DB-02, T-STORE-04…07; M1 database: T-DB-56, T-DB-57 | P8 |
+| DOC-017 | MUST | `current_version_id` deferred FK; expected-version check (DB §4.14) | documents | documents | version upload | Row lock + 409 | T-DOC-08, 09, T-DB-05; M1 database: T-DB-53, T-DB-53b, T-DB-60 | P8 |
 | DOC-018 | MUST | Stage → validate → copy → commit (ST §4, §8) | documents, document_versions | documents, storage | upload, version upload | DB commit last | T-FAIL-01…05, T-DB-05 | P8 |
-| DOC-019 | SHOULD | SHA-256 + duplicate warning (ST §7; Q-14) | document_versions (sha256 index) | documents | upload response `duplicateWarnings` | — | T-DOC-10 | P8 |
-| DOC-020 | SHOULD | ClamAV synchronous scan, fail closed (ST §3; Q-08) | document_versions.scan_* | scan, documents | upload | `SCAN_MODE=required` | T-DOC-14 | P8 |
+| DOC-019 | SHOULD | SHA-256 + duplicate warning (ST §7; Q-14) | document_versions (sha256 index) | documents | upload response `duplicateWarnings` | — | T-DOC-10; M1 database: T-DB-50 (sha256 index) | P8 |
+| DOC-020 | SHOULD | ClamAV synchronous scan, fail closed (ST §3; Q-08) | document_versions.scan_* | scan, documents | upload | `SCAN_MODE=required` | T-DOC-14; M1 database: T-DB-51 (scan facts) | P8 |
 
 ## 6. Audit logging
 

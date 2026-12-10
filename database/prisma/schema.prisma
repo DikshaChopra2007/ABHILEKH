@@ -6,6 +6,10 @@
 //   - Phase 6: `departments`, `department_memberships`, `roles`,
 //     `user_role_assignments`, `department_membership_history` and
 //     `users.primary_department_id` (M0b, approved 2026-12-07).
+//   - Phase 7: case management (cases, members, history).
+//   - Phase 8 M1: `document_categories`, `documents`, `document_versions`,
+//     `document_access_grants` and `case_events.related_document_id`
+//     (PHASE_8_M1_SCHEMA_DESIGN.md rev. 2, approved 2026-12-10).
 // The other V1 tables are added by the phases that use them.
 //
 // Prisma cannot express everything the design needs (DATABASE_DESIGN §6). Those
@@ -144,6 +148,14 @@ model User {
   caseMembersRemoved  CaseMember[] @relation("CaseMemberRemovedBy")
   caseEventsActed     CaseEvent[]  @relation("CaseEventActor")
   caseEventsRelated   CaseEvent[]  @relation("CaseEventRelatedUser")
+
+  // Phase 8 back-relations (no columns).
+  documentsCreated  Document[]            @relation("DocumentCreatedBy")
+  documentsArchived Document[]            @relation("DocumentArchivedBy")
+  versionsUploaded  DocumentVersion[]     @relation("DocumentVersionUploadedBy")
+  grantsReceived    DocumentAccessGrant[] @relation("GrantGrantee")
+  grantsGiven       DocumentAccessGrant[] @relation("GrantGrantedBy")
+  grantsRevoked     DocumentAccessGrant[] @relation("GrantRevokedBy")
 
   @@index([status])
   @@index([primaryDepartmentId])
@@ -437,8 +449,9 @@ model Case {
   archivedBy       User?        @relation("CaseArchivedBy", fields: [archivedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
   createdBy        User         @relation("CaseCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
 
-  members CaseMember[]
-  events  CaseEvent[]
+  members   CaseMember[]
+  events    CaseEvent[]
+  documents Document[]
 
   @@index([owningDepartmentId, isArchived, status])
   @@index([status, priority])
@@ -499,24 +512,189 @@ model CaseMember {
 }
 
 /// Case history (CASE-014): the members' timeline, append-only. NOT an audit
-/// trail; audit_events stays the only audit record. related_document_id
-/// arrives with documents in Phase 8 (Δ3).
+/// trail; audit_events stays the only audit record. related_document_id (Phase
+/// 8, Δ3) is set exactly for the five DOCUMENT_* event types and must name a
+/// document of the SAME case (composite FK).
 model CaseEvent {
-  id            BigInt   @id @default(autoincrement())
-  caseId        String   @map("case_id") @db.Uuid
-  eventType     String   @map("event_type") @db.VarChar(64)
-  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  id                BigInt   @id @default(autoincrement())
+  caseId            String   @map("case_id") @db.Uuid
+  eventType         String   @map("event_type") @db.VarChar(64)
+  actorUserId       String?  @map("actor_user_id") @db.Uuid
   /// Set by trigger.
-  occurredAt    DateTime @default(now()) @map("occurred_at") @db.Timestamptz(3)
-  summary       String   @db.VarChar(500)
-  details       Json?
-  relatedUserId String?  @map("related_user_id") @db.Uuid
-  requestId     String?  @map("request_id") @db.VarChar(64)
+  occurredAt        DateTime @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  summary           String   @db.VarChar(500)
+  details           Json?
+  relatedUserId     String?  @map("related_user_id") @db.Uuid
+  requestId         String?  @map("request_id") @db.VarChar(64)
+  relatedDocumentId String?  @map("related_document_id") @db.Uuid
 
-  case        Case  @relation(fields: [caseId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  actor       User? @relation("CaseEventActor", fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  relatedUser User? @relation("CaseEventRelatedUser", fields: [relatedUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  case            Case      @relation(fields: [caseId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actor           User?     @relation("CaseEventActor", fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  relatedUser     User?     @relation("CaseEventRelatedUser", fields: [relatedUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  relatedDocument Document? @relation(fields: [relatedDocumentId, caseId], references: [id, caseId], onDelete: Restrict, onUpdate: Restrict, map: "case_events_related_document_fk")
 
   @@index([caseId, id(sort: Desc)])
+  // (related_document_id, id DESC) WHERE related_document_id IS NOT NULL: hand-written partial index.
   @@map("case_events")
+}
+
+// ============================================================================
+// Phase 8: documents (PHASE_8_M1_SCHEMA_DESIGN.md rev. 2). Guards GD-1..GD-9,
+// CHECKs, partial indexes, the deferrable current-version FK and the grants are
+// hand-written SQL in migration 20261210000000_documents (Part 2).
+
+enum DocumentStatus {
+  ACTIVE
+  ARCHIVED
+
+  @@map("document_status")
+}
+
+/// CLEAN whenever SCAN_MODE=required; NOT_SCANNED only when scanning is
+/// disabled. A rejected or incompletely scanned file never gets a row.
+enum ScanStatus {
+  CLEAN
+  NOT_SCANNED
+
+  @@map("scan_status")
+}
+
+/// Document categories (DOC-009, M1-D5). code and is_system are immutable;
+/// OTHER is the only system category and can never be deactivated. An inactive
+/// category stays valid on existing documents.
+model DocumentCategory {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code        String   @unique @db.VarChar(40)
+  name        String   @db.VarChar(100)
+  description String?  @db.VarChar(500)
+  isActive    Boolean  @default(true) @map("is_active")
+  sortOrder   Int      @default(0) @map("sort_order")
+  isSystem    Boolean  @default(false) @map("is_system")
+  /// Set by trigger.
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Set by trigger.
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  documents Document[]
+
+  @@map("document_categories")
+}
+
+/// Documents (DOC-002/003/007/008/017). Never deleted (Q-21). id is generated
+/// by the application (it is part of the storage key). document_number is
+/// assigned by the database (gap-free per case, §3.1): never send it.
+/// INSERT ORDER (deferred FK, §8a): create the document, THEN its version, in
+/// one interactive transaction; never Prisma's nested create for this pair.
+model Document {
+  id                  String         @id @db.Uuid
+  caseId              String         @map("case_id") @db.Uuid
+  /// Assigned by the trigger documents_guard_insert; a supplied value is refused.
+  documentNumber      Int            @default(dbgenerated()) @map("document_number")
+  title               String         @db.VarChar(300)
+  description         String?        @db.VarChar(4000)
+  categoryId          String         @map("category_id") @db.Uuid
+  status              DocumentStatus @default(ACTIVE)
+  /// Deferred composite FK (current_version_id, id) -> document_versions(id, document_id).
+  currentVersionId    String         @unique @map("current_version_id") @db.Uuid
+  latestVersionNumber Int            @default(1) @map("latest_version_number")
+  createdById         String         @map("created_by") @db.Uuid
+  /// Set by trigger.
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Set by trigger.
+  updatedAt           DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  /// Set by trigger.
+  archivedAt          DateTime?      @map("archived_at") @db.Timestamptz(3)
+  archivedById        String?        @map("archived_by") @db.Uuid
+  archiveReason       String?        @map("archive_reason") @db.VarChar(1000)
+  /// Set by trigger: OLD + 1 on every UPDATE (ETag / If-Match).
+  rowVersion          Int            @default(1) @map("row_version")
+
+  case           Case             @relation(fields: [caseId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  category       DocumentCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  currentVersion DocumentVersion  @relation("DocumentCurrentVersion", fields: [currentVersionId, id], references: [id, documentId], onDelete: Restrict, onUpdate: Restrict, map: "documents_current_version_fk")
+  createdBy      User             @relation("DocumentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  archivedBy     User?            @relation("DocumentArchivedBy", fields: [archivedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  versions   DocumentVersion[]     @relation("DocumentVersions")
+  grants     DocumentAccessGrant[]
+  caseEvents CaseEvent[]
+
+  @@unique([caseId, documentNumber])
+  @@unique([id, caseId])
+  @@index([caseId, status, createdAt(sort: Desc)])
+  @@index([categoryId])
+  @@index([createdById, createdAt(sort: Desc)])
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin, map: "documents_title_trgm_idx")
+  @@map("documents")
+}
+
+/// Document versions (DOC-015/016/019/020): IMMUTABLE. The app role may only
+/// INSERT and SELECT; a trigger refuses UPDATE, DELETE and TRUNCATE. id is
+/// generated by the application; storage_key must be exactly
+/// v1/cases/{case_id}/documents/{document_id}/versions/{id}.
+model DocumentVersion {
+  id                     String     @id @db.Uuid
+  documentId             String     @map("document_id") @db.Uuid
+  versionNumber          Int        @map("version_number")
+  storageBucket          String     @map("storage_bucket") @db.VarChar(63)
+  storageKey             String     @map("storage_key") @db.VarChar(512)
+  storageObjectVersionId String     @map("storage_object_version_id") @db.VarChar(255)
+  originalFilename       String     @map("original_filename") @db.VarChar(255)
+  fileExtension          String     @map("file_extension") @db.VarChar(10)
+  declaredMimeType       String?    @map("declared_mime_type") @db.VarChar(127)
+  detectedMimeType       String     @map("detected_mime_type") @db.VarChar(127)
+  sizeBytes              BigInt     @map("size_bytes")
+  sha256                 String     @db.Char(64)
+  scanStatus             ScanStatus @map("scan_status")
+  scanEngine             String?    @map("scan_engine") @db.VarChar(100)
+  scanSignatureVersion   String?    @map("scan_signature_version") @db.VarChar(100)
+  scannedAt              DateTime?  @map("scanned_at") @db.Timestamptz(3)
+  /// M1-D1: clean file with macros; never previewed (D-3).
+  macroPresent           Boolean    @default(false) @map("macro_present")
+  changeNote             String?    @map("change_note") @db.VarChar(1000)
+  uploadedById           String     @map("uploaded_by") @db.Uuid
+  /// Set by trigger.
+  uploadedAt             DateTime   @default(now()) @map("uploaded_at") @db.Timestamptz(3)
+
+  document   Document   @relation("DocumentVersions", fields: [documentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  uploadedBy User       @relation("DocumentVersionUploadedBy", fields: [uploadedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  /// Back-relation of documents_current_version_fk (at most one row: current_version_id is unique).
+  currentOf  Document[] @relation("DocumentCurrentVersion")
+
+  @@unique([documentId, versionNumber])
+  @@unique([storageBucket, storageKey])
+  @@unique([id, documentId])
+  @@index([sha256])
+  @@index([uploadedById, uploadedAt(sort: Desc)])
+  @@index([originalFilename(ops: raw("gin_trgm_ops"))], type: Gin, map: "document_versions_original_filename_trgm_idx")
+  @@map("document_versions")
+}
+
+/// Court Authority access grants (Q-03, D-6): explicit, per user, mandatory
+/// expiry, whole document. A grant ends exactly once (revoked OR expiry
+/// recorded), atomically; partial unique index: one open grant per document
+/// and grantee (hand-written).
+model DocumentAccessGrant {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  documentId       String    @map("document_id") @db.Uuid
+  granteeUserId    String    @map("grantee_user_id") @db.Uuid
+  grantedById      String    @map("granted_by") @db.Uuid
+  /// Set by trigger.
+  grantedAt        DateTime  @default(now()) @map("granted_at") @db.Timestamptz(3)
+  expiresAt        DateTime  @map("expires_at") @db.Timestamptz(3)
+  reason           String    @db.VarChar(500)
+  /// Set by trigger when revoked.
+  revokedAt        DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokedById      String?   @map("revoked_by") @db.Uuid
+  revokeReason     String?   @map("revoke_reason") @db.VarChar(500)
+  /// Set by trigger when the expiry is recorded.
+  expiryRecordedAt DateTime? @map("expiry_recorded_at") @db.Timestamptz(3)
+
+  document  Document @relation(fields: [documentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  grantee   User     @relation("GrantGrantee", fields: [granteeUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  grantedBy User     @relation("GrantGrantedBy", fields: [grantedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  revokedBy User?    @relation("GrantRevokedBy", fields: [revokedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([documentId, grantedAt(sort: Desc)])
+  @@map("document_access_grants")
 }

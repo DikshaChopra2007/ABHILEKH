@@ -198,30 +198,63 @@ Full wording, effects and the remaining decisions: [PHASE_6_FINAL_DESIGN_PROPOSA
 | **C13-12** | **Phase 6 implementation plan approved (2026-12-07)**, with boundaries: milestones M0–M8 in order with a review stop after each and at the M1 Part A/B boundary; isolated test environment only; no development-database change without separate approval; no deletion of data or volumes; approval before each test-stack start, reset or stop; no commit or push without explicit approval | Proposal §0e, §12 |
 | **B-06** | **Accepted deviation:** `node:test` remains the backend test runner; Supertest allowed under it; no Jest migration in Phase 6 | TS header; BE header |
 
+### 8.1c Resolved (product owner, 2026-12-10, Phase 8 M0)
+
+Full wording and the milestone plan: [PHASE_8_M0_READINESS.md](../PHASE_8_M0_READINESS.md) §4–§5. The Phase 8 M1–M7 plan is approved; **each milestone still needs its own detailed scope review before it starts and explicit acceptance after it ends.**
+
+| ID | Decision | Recorded in |
+|---|---|---|
+| **Q-06 (selection) / P8 D-1** | Phase 8 is developed and tested on the provisional **SeaweedFS 4.56** development store through the provider-neutral `EvidenceStore`. **The production provider remains undecided**, and conditions C-1…C-7 stay open | ST §13.5; PHASE_8_M0 §4 |
+| **Q-07 / D-2** | Formats PDF, JPEG, PNG, DOCX, DOC; `UPLOAD_MAX_BYTES` 100 MiB; minimum 1 byte; DOC accepted, attachment only; DOCX containing `vbaProject.bin` rejected (415) | ST §2–§3 |
+| **Q-09 / D-3** | Inline preview only for PDF, JPEG, PNG; DOC/DOCX attachment only; macro-flagged files never inline | ST §9; API §11 |
+| **Q-14 / D-4** | Duplicate SHA-256 in the same case: warn (`duplicateWarnings`, audit `duplicateOf`), never block | ST §7; API §9 |
+| **Q-21 / D-5** | No document or version deletion in V1; `DELETE /documents/{id}` → 405 `DOCUMENT_DELETION_NOT_PERMITTED`, audited `document.delete_attempt` | DB §4.14; API §9 |
+| **Q-30, Q-31, Q-35 / D-6** | LEAD creates court grants; LEAD and INVESTIGATOR revoke. `expiresAt` required, ≥ now + 1 h and ≤ now + `GRANT_MAX_DAYS` (90). Renewal is a new grant (no extension endpoint). A grant covers the whole document, all versions including later ones | AZ §7.1; DB §4.16; API §12 |
+| **Q-18 / D-7** | **Development only:** keep the provisioned GOVERNANCE default retention of 1 day. **Production retention period remains undecided** (records policy) | ST §5 |
+| **D-8** | Real object-store and ClamAV tests use the running **development** object store and ClamAV (Option A), with conditions: (1) a dedicated test-only object key prefix; (2) synthetic test files only; (3) never real investigation documents; (4) test-created object identifiers recorded; (5) Object Lock and all storage permissions preserved; no retention bypass or weakened security to clean up test objects. Fast e2e suites keep the existing stubs | PHASE_8_M0 §4 |
+| **D-9** | New libraries `busboy`, `file-type`, `@nestjs/schedule` approved, **provided** exact pinned versions, Node.js compatibility, ESM/CommonJS compatibility and dependency constraints are verified before installation | PHASE_8_M0 §4 |
+| **D-10** | No integrity-verification API or new audit action in V1 (re-hash verification is V2; tests re-hash). The operator reconciliation script (ST §8) is deferred to Phase 10; commit failures after promotion are logged `ORPHAN_EVIDENCE_OBJECT` and audited FAILURE | ST §7–§8 |
+| **D-11** | `429 UPLOAD_CONCURRENCY_LIMIT`: at most **4 concurrent uploads per process** and **2 per user**. These are **process-local** limits (not shared between instances) | API §9; BE config `UPLOAD_*` |
+| **D-12** | Phase 7 has its own commit before Phase 8 implementation begins. **Satisfied:** commit `069a037` (2026-12-09) | PROJECT_STATUS |
+
+**Phase 8 M1 schema decisions (2026-12-10; [PHASE_8_M1_SCHEMA_DESIGN.md](PHASE_8_M1_SCHEMA_DESIGN.md) §11).** These are answered, and **the revised M1 design (revision 2) was approved on 2026-12-10** with two implementation conditions, then implemented on the isolated test databases ([PHASE_8_M1_REPORT.md](../PHASE_8_M1_REPORT.md)); the original wording follows:
+
+| ID | Decision | Recorded in |
+|---|---|---|
+| **M1-D1** | Add `document_versions.macro_present` (macro-flagged files are never previewed, D-3) | M1 design §2.3 |
+| **M1-D2** | `document_versions.storage_object_version_id` is NOT NULL (reads are pinned to it) | M1 design §2.3 |
+| **M1-D3 (modified)** | Manual grant revocation **remains possible while the owning department is INACTIVE**, for an otherwise authorized actor; it is not blocked by department inactivity alone. Authorization (LEAD or INVESTIGATOR, Q-30) and audit stay mandatory. Expiry continues independently. M6 consequence: `DocumentPolicy` exempts `document.grant:revoke` from the C-9 / U-1 read-only rule | M1 design §4 GD-6, §11 |
+| **M1-D4 (with clarification)** | The database enforces the allowed format **metadata** (extension and detected MIME pair). File signature, structure and content validation remain the ingestion service's responsibility | M1 design §2.3 |
+| **M1-D5** | Seed 9 document categories. Only OTHER is a system category and can never be deactivated. References to inactive categories on existing documents are preserved | M1 design §2.1 |
+| **M1-D6** | GD-9: a removed RESTRICTED_VIEWER may not keep an open grant at commit | M1 design §4 |
+| **M1-D7** | Case history gets the 5 designed `DOCUMENT_*` events. Grant, preview and download activity stays in the audit trail only | M1 design §2.5 |
+
+**Not decided by these answers:** Q-33 (MinIO wording; Phase 8 reads "MinIO" in the plan as "the S3-compatible object store", PHASE_8_M0 §3 X-1), Q-26, Q-25, the production provider and production retention.
+
 ### 8.2 Open
 
 **Blocker** = must be decided before the affected phase starts.
 
 | ID | Severity | Question | Proposed answer | Blocks |
 |---|---|---|---|---|
-| Q-06 (selection) | **Blocker for Phase 8 only** | Which S3-compatible provider? | **Evaluation done (2026-12-04).** **Recommend SeaweedFS 4.56** with conditions C-1…C-7; RustFS 1.0.7 as the alternative (OBJECT_STORE_EVALUATION.md). Awaiting approval | P8, production |
+| Q-06 (selection) | **Blocker for Phase 8 only** | Which S3-compatible provider? | **Resolved 2026-12-10 (§8.1c, Phase 8 D-1: development on provisional SeaweedFS; **production provider still open**).** **Evaluation done (2026-12-04).** **Recommend SeaweedFS 4.56** with conditions C-1…C-7; RustFS 1.0.7 as the alternative (OBJECT_STORE_EVALUATION.md). Awaiting approval | P8, production |
 | **Q-33** | **High** | Amend "MinIO" in DOC-006, SCOPE and the PRD to "S3-compatible object storage" | Approve the wording change as a separate docs commit; no requirement meaning changes otherwise | Requirement consistency; before P8 acceptance |
 | Q-26 | **High** (raised from Medium) | Production deployment target, TLS topology **and data-residency rules** | Single host or VM with Compose behind a TLS reverse proxy. Data residency now decides whether managed S3 is a candidate for Q-06 | Q-06 shortlist, P14 |
-| Q-07 | High | Maximum upload size; accept `.doc`? | 100 MiB; accept DOC, attachment only | P8 |
+| Q-07 | High | Maximum upload size; accept `.doc`? | **Resolved 2026-12-10 (§8.1c, Phase 8 D-2).** 100 MiB; accept DOC, attachment only | P8 |
 | Q-08 | High | Include ClamAV scanning? | **Approved and implemented**: required in CI, staging and production; fail closed; macro flagging; freshness thresholds | — |
-| Q-09 | High | Preview scope | PDF, JPEG, PNG inline only | P8 |
+| Q-09 | High | Preview scope | **Resolved 2026-12-10 (§8.1c, Phase 8 D-3).** PDF, JPEG, PNG inline only | P8 |
 | Q-10 | High | Frontend token handling | Next.js BFF, tokens server-side | Frontend |
-| Q-18 | High | Object Lock mode and retention | GOVERNANCE; retention by records policy | P3 |
-| **Q-30** | Medium | Who may revoke court grants ("authorized investigators")? | LEAD_INVESTIGATOR and INVESTIGATOR revoke; only LEAD creates | P8 |
-| **Q-31** | Medium | Maximum grant duration and renewal | ≤ 90 days (`GRANT_MAX_DAYS`), minimum lead time 1 h; renewal = new grant after the old one ends; no extension endpoint | P8 |
+| Q-18 | High | Object Lock mode and retention | **Resolved 2026-12-10 (§8.1c, Phase 8 D-7: **development only**; production retention open).** GOVERNANCE; retention by records policy | P3 |
+| **Q-30** | Medium | Who may revoke court grants ("authorized investigators")? | **Resolved 2026-12-10 (§8.1c, Phase 8 D-6).** LEAD_INVESTIGATOR and INVESTIGATOR revoke; only LEAD creates | P8 |
+| **Q-31** | Medium | Maximum grant duration and renewal | **Resolved 2026-12-10 (§8.1c, Phase 8 D-6).** ≤ 90 days (`GRANT_MAX_DAYS`), minimum lead time 1 h; renewal = new grant after the old one ends; no extension endpoint | P8 |
 | **Q-32** | Medium | Closed/archived cases: allow access-reducing actions (remove member, revoke grant) and block access-expanding ones (add member, create grant)? | Yes. Consequence: court sharing must happen before closure, or the case is reopened (S-12) | P7, P8 |
 | **Q-34** | Medium | Accept ClamAV under GPLv2 (separate process, no linking)? | **Approved**; licence texts preserved, record in THIRD_PARTY_LICENSES.md; ⚖ distribution and definition terms flagged for legal review before release | Release |
-| **Q-35** | Medium | Grant scope: whole document (all versions, including new ones) or pinned to one version? | Whole document | P8 |
+| **Q-35** | Medium | Grant scope: whole document (all versions, including new ones) or pinned to one version? | **Resolved 2026-12-10 (§8.1c, Phase 8 D-6).** Whole document | P8 |
 | Q-11 | Medium | Authentication audit approach | As proposed | P5 |
 | Q-12 | Medium | Case reference format | `<DEPTCODE>-<YYYY>-<NNNNNN>` | P7 |
 | Q-13 | Medium | Case categories and priorities | Product owner to provide list | P7 seed |
-| Q-14 | Medium | Duplicate files | Warn, same-case | P8 |
-| Q-21 | Medium | Document deletion | None in V1 | P8 |
+| Q-14 | Medium | Duplicate files | **Resolved 2026-12-10 (§8.1c, Phase 8 D-4).** Warn, same-case | P8 |
+| Q-21 | Medium | Document deletion | **Resolved 2026-12-10 (§8.1c, Phase 8 D-5).** None in V1 | P8 |
 | Q-23 | Medium | No Redis/BullMQ in V1 | Confirm | P3 |
 | Q-25 | Medium | Backup RPO/RTO | Set by operations | P10 |
 | Q-28 | Medium | Prisma version and drift spike | **Approved and done**: Prisma 7.10.1, owner and app roles, shadow and test DBs, T-DB suite | — |
@@ -301,7 +334,9 @@ Each is labelled [ASSUMPTION] where it appears:
 | Testing strategy | ✅ Ready, pending approval; T-STORE suite defines the provider acceptance bar |
 | Requirement wording | ⚠️ Q-33 (High) — DOC-006 names MinIO |
 
-**Overall: NOT READY.**
+**Overall: NOT READY** (as of revision 3; see the Phase 8 update below).
+
+- **Update 2026-12-10 (Phase 8, M0):** Q-07, Q-09, Q-14, Q-21, Q-30, Q-31, Q-35, and Q-06/Q-18 for development only, are resolved (§8.1c). The Phase 8 M1–M7 plan is approved milestone by milestone. **Phase 8 is ready to start M1** after its detailed scope review. Still open: the production provider (Q-06), production retention (Q-18), Q-33, Q-26, Q-25.
 
 - **Remaining blocker:** the **Q-06 provider approval**, which affects Phase 8 only. The evaluation is complete (revision 3).
 - **High items to settle before the phases they affect:** Q-33, Q-26, Q-07, Q-08, Q-09, Q-16, Q-18 (and Q-10 before the frontend). (Q-15 resolved 2026-12-06, §8.1b.)
